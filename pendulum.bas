@@ -11,7 +11,7 @@
 '    Falling particles: https://freesound.org/s/408343/
 '
 OPTION _EXPLICIT
-CONST true = -1, false = 0
+CONST TRUE = -1, FALSE = 0 'uppercase because QBJS can't redefine JavaScript's own true and false
 
 TYPE newVector
     x AS SINGLE
@@ -47,6 +47,7 @@ DIM SHARED bestScore AS SINGLE, unlockedLevel AS LONG, startZone AS LONG
 DIM SHARED previousZone AS LONG, skyBlend AS SINGLE
 DIM SHARED cam3D.x AS SINGLE, cam3D.y AS SINGLE, cam3D.z AS SINGLE
 DIM SHARED cam3D.sin AS SINGLE, cam3D.cos AS SINGLE, cam3D.pitchSin AS SINGLE, cam3D.pitchCos AS SINGLE
+DIM SHARED eye AS newVector 'a point as seen by the camera, set by toView
 DIM SHARED blockTexture AS LONG, skyTexture AS LONG, spriteTexture AS LONG
 
 CONST startingLives = 1, maxLives = 9 'with more than one life, reaching a new zone earns another
@@ -95,6 +96,7 @@ CONST pillarFront = 50, pillarBack = -50, distantBack = -2700
 CONST spriteSize = 64, spriteCount = 36
 CONST WHITELINE = 18, GREENLINE = 19, STRINGLINE = 20
 CONST FLAME = 21, flameSteps = 12 'fire, from hot to cold
+CONST DEPTHLOCK = 0, DEPTHON = 1, DEPTHCLEAR = 2 'for depth3D
 CONST HOTSPARK = 33, WARMSPARK = 34, COLDSPARK = 35
 
 '2D view
@@ -123,10 +125,17 @@ FOR char = 0 TO 255
     NEXT
 NEXT
 
-whooshSound = _SNDOPEN("assets/whoosh.ogg")
-fireOutSound = _SNDOPEN("assets/fireout.ogg")
-glassSound = _SNDOPEN("assets/glass.ogg")
-particlesSound = _SNDOPEN("assets/particles.ogg")
+DIM assets$
+$IF WEB THEN
+    'a link to this file at qbjs.org brings only the code, so the sounds come from the repository
+    assets$ = "https://raw.githubusercontent.com/FellippeHeitor/Pendulum/master/assets/"
+$ELSE
+    assets$ = "assets/"
+$END IF
+whooshSound = _SNDOPEN(assets$ + "whoosh.ogg")
+fireOutSound = _SNDOPEN(assets$ + "fireout.ogg")
+glassSound = _SNDOPEN(assets$ + "glass.ogg")
+particlesSound = _SNDOPEN(assets$ + "particles.ogg")
 
 CONST FIRE = 1
 CONST SMOKE = 2
@@ -165,6 +174,7 @@ DIM thisParticle AS LONG
 CONST maxRND = 10000
 DIM SHARED rndTable(1 TO maxRND) AS SINGLE
 DIM SHARED rndIndex AS LONG
+DIM SHARED perlin(4096) AS SINGLE 'used by noise!
 
 RANDOMIZE 37
 DIM i&
@@ -225,7 +235,11 @@ DO
     readInput
 
     IF onTitle THEN
-        IF k = 27 THEN SYSTEM
+        $IF WEB THEN
+            'nowhere to quit to in a browser
+        $ELSE
+            IF k = 27 THEN SYSTEM
+        $END IF
         IF k = 19200 AND startZone > 1 THEN showTitle startZone - 1
         IF k = 19712 AND startZone < unlockedLevel THEN showTitle startZone + 1
         'the same press that leaves the title screen throws the first string
@@ -722,7 +736,7 @@ SUB updateRings
                         CASE 3: words$ = "AWESOME"
                         CASE ELSE: words$ = "MIND-BLOWING"
                     END SELECT
-                    newPopup words$, "+" + _TOSTR$(combo + 1)
+                    newPopup words$, "+" + numText$(combo + 1)
                     burst ring(i).x, ring(i).y + ring(i).center, 50, 105, 216, 94, 6
                     burst ring(i).x, ring(i).y, 20, 255, 255, 255, 5
                     IF glassSound > 0 THEN _SNDPLAYCOPY glassSound
@@ -1065,7 +1079,6 @@ END SUB
 
 FUNCTION noise! (x AS SINGLE, y AS SINGLE, z AS SINGLE)
     STATIC p5NoiseSetup AS _BYTE
-    STATIC perlin() AS SINGLE
     STATIC PERLIN_YWRAPB AS SINGLE, PERLIN_YWRAP AS SINGLE
     STATIC PERLIN_ZWRAPB AS SINGLE, PERLIN_ZWRAP AS SINGLE
     STATIC PERLIN_SIZE AS SINGLE, perlin_octaves AS SINGLE
@@ -1083,7 +1096,6 @@ FUNCTION noise! (x AS SINGLE, y AS SINGLE, z AS SINGLE)
         perlin_octaves = 4
         perlin_amp_falloff = 0.5
 
-        REDIM perlin(PERLIN_SIZE + 1) AS SINGLE
         DIM i AS SINGLE
         FOR i = 0 TO PERLIN_SIZE + 1
             perlin(i) = RND
@@ -1193,10 +1205,14 @@ SUB showHUD
     IF bestScore > 0 THEN printShadow _WIDTH - printWidth(m$) - 8, _HEIGHT - 40, m$
 END SUB
 
+FUNCTION numText$ (v AS LONG)
+    numText$ = LTRIM$(STR$(v))
+END FUNCTION
+
 FUNCTION oneDecimal$ (v AS SINGLE)
     DIM tenths AS LONG
     tenths = _ROUND(v * 10)
-    oneDecimal$ = _TOSTR$(tenths \ 10) + "." + _TOSTR$(tenths MOD 10)
+    oneDecimal$ = numText$(tenths \ 10) + "." + numText$(tenths MOD 10)
 END FUNCTION
 
 SUB printShadow (x AS SINGLE, y AS SINGLE, text$)
@@ -1289,7 +1305,11 @@ SUB drawTitle
         printCentered 470, 3, m$
     END IF
     IF bestScore > 0 THEN printCentered 535, 2, "Best score: " + oneDecimal$(bestScore)
-    printCentered _HEIGHT - 40, 2, "V: 2D/3D view   P: pause   ESC: quit"
+    $IF WEB THEN
+        printCentered _HEIGHT - 40, 2, "V: 2D/3D view   P: pause"
+    $ELSE
+        printCentered _HEIGHT - 40, 2, "V: 2D/3D view   P: pause   ESC: quit"
+    $END IF
 END SUB
 
 SUB pauseGame
@@ -1311,7 +1331,11 @@ SUB pauseGame
         _DISPLAY
         _LIMIT 60
 
-        IF NOT holding THEN released = true ELSE IF released THEN EXIT DO
+        IF NOT holding THEN
+            released = true
+        ELSEIF released THEN
+            EXIT DO
+        END IF
         IF k = 27 OR k = ASC("P") OR k = ASC("p") THEN EXIT DO
         IF k = ASC("Q") OR k = ASC("q") THEN
             saveProgress
@@ -1348,7 +1372,11 @@ SUB waitScreen (title$, text$)
         frames = frames + 1
         IF frames > 45 THEN
             printCentered 390, 2, "ENTER, SPACE or click: play again   ESC: title"
-            IF NOT holding THEN released = true ELSE IF released THEN EXIT DO
+            IF NOT holding THEN
+                released = true
+            ELSEIF released THEN
+                EXIT DO
+            END IF
             IF k = 27 THEN EXIT DO
         END IF
         _DISPLAY
@@ -1382,17 +1410,26 @@ END FUNCTION
 SUB loadProgress
     DIM file$, l$, f AS LONG
     unlockedLevel = 1
-    file$ = saveFile$(false)
-    IF LEN(file$) = 0 THEN EXIT SUB
-    IF NOT _FILEEXISTS(file$) THEN EXIT SUB
-    f = FREEFILE
-    OPEN file$ FOR INPUT AS #f
-    DO UNTIL EOF(f)
-        LINE INPUT #f, l$
-        IF LEFT$(l$, 5) = "best=" THEN bestScore = VAL(MID$(l$, 6))
-        IF LEFT$(l$, 6) = "level=" THEN unlockedLevel = VAL(MID$(l$, 7))
-    LOOP
-    CLOSE #f
+    $IF WEB THEN
+        $IF JAVASCRIPT THEN
+            try {
+                bestScore = parseFloat(localStorage.getItem("pendulum.best")) || 0;
+                unlockedLevel = parseInt(localStorage.getItem("pendulum.level")) || 1;
+            } catch (e) { } // storage can be blocked by the browser
+        $END IF
+    $ELSE
+        file$ = saveFile$(false)
+        IF LEN(file$) = 0 THEN EXIT SUB
+        IF NOT _FILEEXISTS(file$) THEN EXIT SUB
+        f = FREEFILE
+        OPEN file$ FOR INPUT AS #f
+        DO UNTIL EOF(f)
+            LINE INPUT #f, l$
+            IF LEFT$(l$, 5) = "best=" THEN bestScore = VAL(MID$(l$, 6))
+            IF LEFT$(l$, 6) = "level=" THEN unlockedLevel = VAL(MID$(l$, 7))
+        LOOP
+        CLOSE #f
+    $END IF
     IF bestScore < 0 THEN bestScore = 0
     IF unlockedLevel < 1 OR unlockedLevel > 999 THEN unlockedLevel = 1
 END SUB
@@ -1401,13 +1438,22 @@ SUB saveProgress
     DIM file$, f AS LONG
     IF debug THEN EXIT SUB 'levels can be skipped in debug mode
     IF score > bestScore THEN bestScore = score
-    file$ = saveFile$(true)
-    IF LEN(file$) = 0 THEN EXIT SUB
-    f = FREEFILE
-    OPEN file$ FOR OUTPUT AS #f
-    PRINT #f, "best=" + oneDecimal$(bestScore)
-    PRINT #f, "level=" + _TOSTR$(unlockedLevel)
-    CLOSE #f
+    $IF WEB THEN
+        $IF JAVASCRIPT THEN
+            try {
+                localStorage.setItem("pendulum.best", bestScore);
+                localStorage.setItem("pendulum.level", unlockedLevel);
+            } catch (e) { }
+        $END IF
+    $ELSE
+        file$ = saveFile$(true)
+        IF LEN(file$) = 0 THEN EXIT SUB
+        f = FREEFILE
+        OPEN file$ FOR OUTPUT AS #f
+        PRINT #f, "best=" + oneDecimal$(bestScore)
+        PRINT #f, "level=" + numText$(unlockedLevel)
+        CLOSE #f
+    $END IF
 END SUB
 
 FUNCTION columnAt& (x AS SINGLE)
@@ -1472,7 +1518,7 @@ SUB makeBlockTextures
                 END SELECT
                 FOR v = 0 TO 31
                     f = v / 31
-                    LINE ((z - 1) * 8 + odd * 4, surface * 32 + v)-STEP(3, 0), _RGB32(lerp(_RED32(c), _RED32(haze), f), lerp(_GREEN32(c), _GREEN32(haze), f), lerp(_BLUE32(c), _BLUE32(haze), f))
+                    LINE ((z - 1) * 8 + odd * 4, surface * 32 + v)-STEP(3, 0), _RGB32(lerp(_RED32(c), _RED32(haze), f), lerp(_GREEN32(c), _GREEN32(haze), f), lerp(_BLUE32(c), _BLUE32(haze), f)), BF
                 NEXT
             NEXT
         NEXT
@@ -1489,7 +1535,7 @@ SUB makeBlockTextures
         FOR odd = 0 TO 7
             FOR v = 0 TO 63
                 c = shade(pal(z, SKY), 1.06 - v / 63 * .12)
-                LINE ((z - 1) * 32 + odd * 4, v)-STEP(3, 0), _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), (odd + 1) * 32 - 1)
+                LINE ((z - 1) * 32 + odd * 4, v)-STEP(3, 0), _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), (odd + 1) * 32 - 1), BF
             NEXT
         NEXT
     NEXT
@@ -1531,9 +1577,9 @@ SUB makeLine (index AS LONG, c AS _UNSIGNED LONG)
     FOR y = 0 TO spriteSize - 1
         d = ABS(y + .5 - spriteSize / 2) / (spriteSize / 2 - 2)
         IF d < .28 THEN
-            LINE (index * spriteSize, y)-STEP(spriteSize - 1, 0), _RGB32(lerp(_RED32(c), 255, .7), lerp(_GREEN32(c), 255, .7), lerp(_BLUE32(c), 255, .7))
+            LINE (index * spriteSize, y)-STEP(spriteSize - 1, 0), _RGB32(lerp(_RED32(c), 255, .7), lerp(_GREEN32(c), 255, .7), lerp(_BLUE32(c), 255, .7)), BF
         ELSEIF d < 1 THEN
-            LINE (index * spriteSize, y)-STEP(spriteSize - 1, 0), _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), ((1 - d) / .72) ^ 2 * 170)
+            LINE (index * spriteSize, y)-STEP(spriteSize - 1, 0), _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), ((1 - d) / .72) ^ 2 * 170), BF
         END IF
     NEXT
 END SUB
@@ -1558,15 +1604,16 @@ SUB makeSprite (index AS LONG, c AS _UNSIGNED LONG, solid AS SINGLE, core AS SIN
     NEXT
 END SUB
 
-SUB toView (x AS SINGLE, y AS SINGLE, z AS SINGLE, vx AS SINGLE, vy AS SINGLE, vz AS SINGLE)
+SUB toView (x AS SINGLE, y AS SINGLE, z AS SINGLE)
+    'The result goes in the shared variable eye, as QBJS can't return values through parameters
     DIM dx AS SINGLE, dy AS SINGLE, dz AS SINGLE, away AS SINGLE
     dx = x - cam3D.x
     dy = cam3D.y - y
     dz = z - cam3D.z
-    vx = dx * cam3D.cos - dz * cam3D.sin
+    eye.x = dx * cam3D.cos - dz * cam3D.sin
     away = dx * cam3D.sin + dz * cam3D.cos
-    vy = dy * cam3D.pitchCos - away * cam3D.pitchSin
-    vz = dy * cam3D.pitchSin + away * cam3D.pitchCos
+    eye.y = dy * cam3D.pitchCos - away * cam3D.pitchSin
+    eye.z = dy * cam3D.pitchSin + away * cam3D.pitchCos
 END SUB
 
 FUNCTION fogRow! (surface AS LONG, z AS SINGLE, vz AS SINGLE, extra AS SINGLE)
@@ -1585,17 +1632,17 @@ SUB quad3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE
     DIM ax AS SINGLE, ay AS SINGLE, az AS SINGLE, bx AS SINGLE, by AS SINGLE, bz AS SINGLE
     DIM cx AS SINGLE, cy AS SINGLE, cz AS SINGLE, dx AS SINGLE, dy AS SINGLE, dz AS SINGLE
     DIM va AS SINGLE, vb AS SINGLE, vc AS SINGLE, vd AS SINGLE
-    toView x1, y1, z1, ax, ay, az
-    toView x2, y2, z2, bx, by, bz
-    toView x3, y3, z3, cx, cy, cz
-    toView x4, y4, z4, dx, dy, dz
+    toView x1, y1, z1: ax = eye.x: ay = eye.y: az = eye.z
+    toView x2, y2, z2: bx = eye.x: by = eye.y: bz = eye.z
+    toView x3, y3, z3: cx = eye.x: cy = eye.y: cz = eye.z
+    toView x4, y4, z4: dx = eye.x: dy = eye.y: dz = eye.z
     IF az > -5 OR bz > -5 OR cz > -5 OR dz > -5 THEN EXIT SUB
     va = fogRow(surface, z1, az, 0)
     vb = fogRow(surface, z2, bz, 0)
     vc = fogRow(surface, z3, cz, extra)
     vd = fogRow(surface, z4, dz, extra)
-    _MAPTRIANGLE (u, va)-(u, vb)-(u, vc), blockTexture TO(ax, ay, az)-(bx, by, bz)-(cx, cy, cz), , _SMOOTH
-    _MAPTRIANGLE (u, va)-(u, vc)-(u, vd), blockTexture TO(ax, ay, az)-(cx, cy, cz)-(dx, dy, dz), , _SMOOTH
+    tri3D u, va, u, vb, u, vc, blockTexture, ax, ay, az, bx, by, bz, cx, cy, cz
+    tri3D u, va, u, vc, u, vd, blockTexture, ax, ay, az, cx, cy, cz, dx, dy, dz
 END SUB
 
 SUB column3D (c AS LONG)
@@ -1626,30 +1673,31 @@ END SUB
 
 SUB sprite3D (x AS SINGLE, y AS SINGLE, z AS SINGLE, r AS SINGLE, index AS LONG)
     DIM vx AS SINGLE, vy AS SINGLE, vz AS SINGLE, u1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE
-    toView x, y, z, vx, vy, vz
+    toView x, y, z: vx = eye.x: vy = eye.y: vz = eye.z
     IF vz > -5 OR ABS(vx) > -vz + r THEN EXIT SUB
     u1 = index * spriteSize + 1: u2 = u1 + spriteSize - 3: v2 = spriteSize - 2
-    _MAPTRIANGLE (u1, 1)-(u2, 1)-(u2, v2), spriteTexture TO(vx - r, vy + r, vz)-(vx + r, vy + r, vz)-(vx + r, vy - r, vz), , _SMOOTH
-    _MAPTRIANGLE (u1, 1)-(u2, v2)-(u1, v2), spriteTexture TO(vx - r, vy + r, vz)-(vx + r, vy - r, vz)-(vx - r, vy - r, vz), , _SMOOTH
+    tri3D u1, 1, u2, 1, u2, v2, spriteTexture, vx - r, vy + r, vz, vx + r, vy + r, vz, vx + r, vy - r, vz
+    tri3D u1, 1, u2, v2, u1, v2, spriteTexture, vx - r, vy + r, vz, vx + r, vy - r, vz, vx - r, vy - r, vz
 END SUB
 
 SUB line3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, thickness AS SINGLE, index AS LONG)
     DIM ax AS SINGLE, ay AS SINGLE, az AS SINGLE, bx AS SINGLE, by AS SINGLE, bz AS SINGLE
     DIM nx AS SINGLE, ny AS SINGLE, l AS SINGLE, u AS SINGLE
-    toView x1, y1, z1, ax, ay, az
-    toView x2, y2, z2, bx, by, bz
+    toView x1, y1, z1: ax = eye.x: ay = eye.y: az = eye.z
+    toView x2, y2, z2: bx = eye.x: by = eye.y: bz = eye.z
     l = dist(ax, ay, bx, by)
     IF l < .1 OR az > -5 OR bz > -5 THEN EXIT SUB
     nx = -(by - ay) / l * thickness / 2
     ny = (bx - ax) / l * thickness / 2
     u = (index + .5) * spriteSize
-    _MAPTRIANGLE (u, 1)-(u, 62)-(u, 62), spriteTexture TO(ax - nx, ay - ny, az)-(ax + nx, ay + ny, az)-(bx + nx, by + ny, bz), , _SMOOTH
-    _MAPTRIANGLE (u, 1)-(u, 62)-(u, 1), spriteTexture TO(ax - nx, ay - ny, az)-(bx + nx, by + ny, bz)-(bx - nx, by - ny, bz), , _SMOOTH
+    tri3D u, 1, u, 62, u, 62, spriteTexture, ax - nx, ay - ny, az, ax + nx, ay + ny, az, bx + nx, by + ny, bz
+    tri3D u, 1, u, 62, u, 1, spriteTexture, ax - nx, ay - ny, az, bx + nx, by + ny, bz, bx - nx, by - ny, bz
 END SUB
 
 SUB circle3D (i AS LONG, radius AS SINGLE, stretch AS SINGLE, offset AS SINGLE, thickness AS SINGLE, index AS LONG, nearSide AS _BYTE)
     'A circle facing the way the ball flies, tilted along with the string it hangs from
     DIM n AS LONG, u AS SINGLE, z AS SINGLE, x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE
+    DIM isNear AS _BYTE
     CONST segments = 40
     FOR n = 0 TO segments
         u = radius * COS((n + .5) * _PI(2) / segments)
@@ -1657,7 +1705,9 @@ SUB circle3D (i AS LONG, radius AS SINGLE, stretch AS SINGLE, offset AS SINGLE, 
         u = u + SGN(u) * stretch + offset
         x2 = ring(i).x + u * SIN(ring(i).angle)
         y2 = ring(i).y + u * COS(ring(i).angle)
-        IF n > 0 AND ((z + z1 > 0) = nearSide) THEN line3D x1, y1, z1, x2, y2, z, thickness, index
+        isNear = FALSE
+        IF z + z1 > 0 THEN isNear = TRUE
+        IF n > 0 AND isNear = nearSide THEN line3D x1, y1, z1, x2, y2, z, thickness, index
         x1 = x2: y1 = y2: z1 = z
     NEXT
 END SUB
@@ -1684,8 +1734,8 @@ END SUB
 SUB drawSky3D (zone AS LONG, opacity AS LONG)
     DIM u AS SINGLE
     u = (paletteOf(zone) - 1) * 32 + opacity * 4 + 1.5
-    _MAPTRIANGLE (u, 1)-(u, 1)-(u, 62), skyTexture TO(-9000, 5500, -9000)-(9000, 5500, -9000)-(9000, -5500, -9000), , _SMOOTH
-    _MAPTRIANGLE (u, 1)-(u, 62)-(u, 62), skyTexture TO(-9000, 5500, -9000)-(9000, -5500, -9000)-(-9000, -5500, -9000), , _SMOOTH
+    tri3D u, 1, u, 1, u, 62, skyTexture, -9000, 5500, -9000, 9000, 5500, -9000, 9000, -5500, -9000
+    tri3D u, 1, u, 62, u, 62, skyTexture, -9000, 5500, -9000, 9000, -5500, -9000, -9000, -5500, -9000
 END SUB
 
 SUB draw3D
@@ -1705,13 +1755,13 @@ SUB draw3D
 
     'The depth buffer can't be cleared while locked (as the previous frame left it), and
     'QB64-PE only switches modes when something is drawn, hence the invisible triangle.
-    _DEPTHBUFFER ON
-    _MAPTRIANGLE (1, 1)-(1, 1)-(1, 1), skyTexture TO(0, 0, -9000)-(0, 0, -9000)-(0, 0, -9000)
-    _DEPTHBUFFER _CLEAR
-    _DEPTHBUFFER LOCK
+    depth3D DEPTHON
+    tri3D 1, 1, 1, 1, 1, 1, skyTexture, 0, 0, -9000, 0, 0, -9000, 0, 0, -9000
+    depth3D DEPTHCLEAR
+    depth3D DEPTHLOCK
     drawSky3D previousZone, 7
     drawSky3D level, INT(skyBlend * 7)
-    _DEPTHBUFFER ON
+    depth3D DEPTHON
 
     first = INT(ball.x / blockSize) + 1
     FOR c = first - 16 TO first + 46
@@ -1719,7 +1769,7 @@ SUB draw3D
     NEXT
 
     'glowing things are hidden by blocks but not by each other
-    _DEPTHBUFFER LOCK
+    depth3D DEPTHLOCK
 
     FOR c = first - 10 TO first + 46
         IF c > 1 AND c <= totalColumns THEN
@@ -1780,5 +1830,85 @@ SUB draw3D
 
     IF showBall THEN sprite3D ball.x, ball.y, 0, ball.radius * 1.25, 0
     drawRings3D true
+    present3D
 END SUB
 
+'Drawing for the 3D view: hardware images in QB64, WebGL in the browser (QBJS) ------------------------
+
+SUB tri3D (u1 AS SINGLE, v1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE, u3 AS SINGLE, v3 AS SINGLE, tex AS LONG, x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = window.gl3D;
+    if (!g) {
+        g = window.gl3D = { data: new Float32Array(5 * 60000), n: 0, tex: 0, mode: 1, texs: {}, canvas: document.createElement("canvas") };
+        g.canvas.width = gameWidth; g.canvas.height = gameHeight;
+        var gl = g.gl = g.canvas.getContext("webgl", { alpha: false, antialias: true });
+        var sh = function(t, s) { var o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); gl.attachShader(g.prog, o); };
+        g.prog = gl.createProgram();
+        // same field of view as QB64: 90 degrees along the width, scaled to the height
+        var f = 1 / Math.tan(Math.PI / 2 * gameHeight / gameWidth / 2);
+        sh(gl.VERTEX_SHADER, "attribute vec3 p; attribute vec2 t; varying vec2 v; void main() { v = t; gl_Position = vec4(p.x * " + (f * gameHeight / gameWidth).toFixed(6) + ", p.y * " + f.toFixed(6) + ", -p.z * 1.0002 - 2.0002, -p.z); }");
+        sh(gl.FRAGMENT_SHADER, "precision mediump float; varying vec2 v; uniform sampler2D s; uniform float cut; void main() { vec4 c = texture2D(s, v); if (c.a < cut) discard; gl_FragColor = c; }");
+        gl.linkProgram(g.prog); gl.useProgram(g.prog);
+        if (!gl.getProgramParameter(g.prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(g.prog));
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+        var p = gl.getAttribLocation(g.prog, "p"), t = gl.getAttribLocation(g.prog, "t");
+        gl.vertexAttribPointer(p, 3, gl.FLOAT, false, 20, 0); gl.vertexAttribPointer(t, 2, gl.FLOAT, false, 20, 12);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+        g.cut = gl.getUniformLocation(g.prog, "cut"); gl.uniform1f(g.cut, .001);
+        g.flush = function() {
+            if (g.n) { gl.bufferData(gl.ARRAY_BUFFER, g.data.subarray(0, g.n), gl.STREAM_DRAW); gl.drawArrays(gl.TRIANGLES, 0, g.n / 5); g.n = 0; }
+        };
+    }
+    if (g.tex != tex || g.n > 290000) {
+        g.flush();
+        var gl = g.gl, o = g.texs[tex];
+        if (!o) {
+            var c = QB.getImage(tex);
+            o = g.texs[tex] = { t: gl.createTexture(), w: c.width, h: c.height };
+            gl.bindTexture(gl.TEXTURE_2D, o.t);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, o.t);
+        g.tex = tex; g.w = o.w; g.h = o.h;
+    }
+    g.data.set([x1, y1, z1, u1 / g.w, v1 / g.h, x2, y2, z2, u2 / g.w, v2 / g.h, x3, y3, z3, u3 / g.w, v3 / g.h], g.n);
+    g.n += 15;
+$END IF
+$ELSE
+    _MAPTRIANGLE (u1, v1)-(u2, v2)-(u3, v3), tex TO(x1, y1, z1)-(x2, y2, z2)-(x3, y3, z3), , _SMOOTH
+$END IF
+END SUB
+
+SUB depth3D (mode AS LONG)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = window.gl3D;
+    if (g) {
+        var gl = g.gl; g.flush();
+        if (mode == 2) { gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT); }
+        else { gl.depthMask(mode == 1); gl.uniform1f(g.cut, mode == 1 ? .001 : 0); }
+    }
+$END IF
+$ELSE
+    SELECT CASE mode
+        CASE 0: _DEPTHBUFFER LOCK
+        CASE 1: _DEPTHBUFFER ON
+        CASE 2: _DEPTHBUFFER _CLEAR
+    END SELECT
+$END IF
+END SUB
+
+SUB present3D
+    'In the browser, puts the finished scene on the screen. QB64 does it by itself.
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = window.gl3D; g.flush();
+    QB.getImage(0).getContext("2d").drawImage(g.canvas, 0, 0);
+$END IF
+$END IF
+END SUB
