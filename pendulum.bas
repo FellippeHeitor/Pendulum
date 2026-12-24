@@ -30,7 +30,7 @@ DIM SHARED cameraOffset.x AS SINGLE, cameraOffset.y AS SINGLE 'from the ball to 
 DIM SHARED ball.radius, ball.x, ball.y, ball.x.velocity, ball.y.velocity
 DIM SHARED ball.origin.x, ball.origin.y 'where the string is attached
 DIM SHARED ball.angle, ball.arm, ball.spin 'pendulum: angle from vertical, string length, angular velocity
-DIM SHARED k AS LONG, p AS LONG, tx, ty, m$
+DIM SHARED k AS LONG, p AS LONG, m$
 DIM SHARED ballHit AS _BYTE, glowRadius AS INTEGER
 DIM SHARED waitForRelease AS _BYTE, willRespawn AS _BYTE
 DIM SHARED frameRate AS INTEGER, frameRateRestoreTimer AS SINGLE
@@ -92,8 +92,10 @@ DIM SHARED pal(1 TO totalPalettes, 0 TO 4) AS _UNSIGNED LONG
 CONST cam3D.yaw = -.55, cam3D.pitch = .15
 CONST cam3D.ballX = -270, cam3D.ballZ = -900
 CONST pillarFront = 50, pillarBack = -50, distantBack = -2700
-CONST spriteSize = 64, spriteCount = 21
+CONST spriteSize = 64, spriteCount = 36
 CONST WHITELINE = 18, GREENLINE = 19, STRINGLINE = 20
+CONST FLAME = 21, flameSteps = 12 'fire, from hot to cold
+CONST HOTSPARK = 33, WARMSPARK = 34, COLDSPARK = 35
 
 '2D view
 CONST zoom2D = .62
@@ -135,7 +137,7 @@ TYPE newItem
     pos AS newVector
     acc AS newVector
     vel AS newVector
-    w AS SINGLE
+    w AS SINGLE 'radius when new
     h AS SINGLE
     a AS SINGLE
     b AS SINGLE
@@ -254,13 +256,7 @@ DO
 
     drawWorld
 
-    IF NOT willRespawn THEN
-        FOR p = 1 TO 10 + combo * 4
-            tx = ball.x + COS(p) * (RND * ball.radius * .7)
-            ty = ball.y + SIN(p) * (RND * ball.radius * .7)
-            thisParticle = addParticle(tx, ty, FIRE, 0)
-        NEXT
-    END IF
+    IF NOT willRespawn THEN emitFire
     IF state = STRETCHING THEN thisParticle = addParticle(stretchingString.x, stretchingString.y, FIRE, 0)
     IF state = SWINGING OR state = IDLE THEN thisParticle = addParticle(ball.origin.x, ball.origin.y, FIRE, 0)
 
@@ -864,22 +860,57 @@ FUNCTION addParticle (x AS SINGLE, y AS SINGLE, kind AS INTEGER, parent AS LONG)
             particle(newParticle).vel.x = COS(a)
             particle(newParticle).pos.z = (RND - .5) * ball.radius
             particle(newParticle).vel.z = (RND - .5) * 2
+            particle(newParticle).acc.y = -.2 'hot air rises
+            particle(newParticle).w = 8
+            particle(newParticle).maxGeneration = 8 + RND * 6
         CASE SPARK
             particle(newParticle).vel.y = SIN(a) * 3
             particle(newParticle).vel.x = COS(a) * 3
             particle(newParticle).vel.z = (RND - .5) * 6
-            particle(newParticle).maxGeneration = 25
-        CASE SMOKE
-            particle(newParticle).maxGeneration = 15
+            particle(newParticle).acc.y = .07
+            particle(newParticle).w = 3 + RND * 2
+            particle(newParticle).maxGeneration = 22 + RND * 28
     END SELECT
 
     addParticle = newParticle
 END FUNCTION
 
+SUB emitFire
+    'The ball leaves flames all along the way it moved since the last frame, plus a few embers
+    STATIC lastX AS SINGLE, lastY AS SINGLE
+    DIM i AS LONG, n AS LONG, total AS LONG, f AS SINGLE, a AS SINGLE, d AS SINGLE
+    DIM dx AS SINGLE, dy AS SINGLE
+
+    dx = ball.x - lastX
+    dy = ball.y - lastY
+    IF dist(0, 0, dx, dy) > 60 THEN dx = 0: dy = 0 'just respawned somewhere else
+    lastX = ball.x
+    lastY = ball.y
+
+    'the hotter the streak, the bigger the fire
+    total = 14 + combo * 2
+    FOR i = 1 TO total
+        f = (i - RND) / total
+        a = RND * _PI(2)
+        d = RND * ball.radius * .7
+        n = addParticle(ball.x - dx * f + COS(a) * d, ball.y - dy * f + SIN(a) * d, FIRE, 0)
+        'flames are dragged along by the ball for a bit
+        particle(n).vel.x = particle(n).vel.x * .8 + dx * .3
+        particle(n).vel.y = particle(n).vel.y * .8 + dy * .3
+        particle(n).w = 15 + RND * 9 + combo
+        'most die young and a few go far, so the tail ends in ragged tongues
+        particle(n).maxGeneration = 13 + RND * RND * 36 + combo * 2
+    NEXT
+
+    IF RND < .2 + dist(0, 0, dx, dy) * .04 + combo * .1 THEN
+        n = addParticle(ball.x, ball.y, SPARK, 0)
+        particle(n).vel.x = particle(n).vel.x * .7 + dx * .45
+        particle(n).vel.y = particle(n).vel.y * .7 + dy * .45 - 1
+    END IF
+END SUB
+
 SUB doParticles
     DIM i AS LONG
-    DIM g AS _UNSIGNED _BYTE, b AS _UNSIGNED _BYTE, a AS _UNSIGNED _BYTE
-    DIM s AS SINGLE, thisParticle AS LONG
 
     FOR i = 1 TO UBOUND(particle)
         IF particle(i).active THEN
@@ -892,79 +923,125 @@ SUB doParticles
             particle(i).pos.x = particle(i).pos.x + particle(i).vel.x
             particle(i).pos.z = particle(i).pos.z + particle(i).vel.z
 
-            SELECT EVERYCASE particle(i).kind
+            IF particle(i).generation > particle(i).maxGeneration THEN
+                IF particle(i).kind = FIRE AND RND < .06 THEN
+                    'some flames leave a wisp of smoke behind
+                    particle(i).kind = SMOKE
+                    particle(i).generation = 0
+                    particle(i).maxGeneration = 20 + RND * 15
+                    particle(i).acc.y = -.03
+                ELSE
+                    particle(i).active = false
+                END IF
+            END IF
+
+            SELECT CASE particle(i).kind
                 CASE FIRE
-                    'process
-                    IF particle(i).generation > 8 THEN
-                        particle(i).kind = SMOKE
-                        particle(i).maxGeneration = 15
-                        particle(i).generation = 0
-                        particle(i).vel.y = 0
-                        particle(i).vel.x = 0
-                        particle(i).vel.z = 0
-                        particle(i).acc.y = -.4
-                        particle(i).acc.x = -.2
-                    ELSE
-                        SELECT EVERYCASE particle(i).generation
-                            CASE 1, 2: g = 238: b = 177: a = 200
-                            CASE 3
-                                s = RND
-                                IF s < .02 THEN thisParticle = addParticle(particle(i).pos.x, particle(i).pos.y, SPARK, i)
-                            CASE 3, 4: g = 222: b = 89: a = 180
-                            CASE 5, 6: g = 128: b = 50: a = 150
-                            CASE 7, 8: g = 33: b = 0: a = 70
-                        END SELECT
-                        particle(i).color = _RGBA32(255, g, b, a)
-                    END IF
-
-                    'show
-                    s = dist(particle(i).pos.x, particle(i).pos.y, ball.x, ball.y)
-                    s = map(s, 0, ball.radius * 4, 9, 2)
-                    IF s < 2 THEN s = 2
-
-                    IF glowRadius > 3 THEN
-                        particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, s + 2, _RGBA32(238, 216, 94, 15)
-                    END IF
-
-                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, s, particle(i).color
+                    'air drag and turbulence
+                    particle(i).vel.x = particle(i).vel.x * .92 + (RND - .5) * .5
+                    particle(i).vel.y = particle(i).vel.y * .92 + (RND - .5) * .5
+                    particle(i).vel.z = particle(i).vel.z * .92
                 CASE SMOKE
-                    'process
-                    particle(i).color = _RGBA32(33, 17, 39, map(particle(i).generation, 1, particle(i).maxGeneration, 100, 0))
-                    IF particle(i).generation > particle(i).maxGeneration THEN particle(i).active = false
-
-                    'show
-                    s = dist(particle(i).pos.x, particle(i).pos.y, ball.x, ball.y)
-                    s = map(s, 0, ball.radius * 4, 9, 2)
-                    IF s < 2 THEN s = 2
-                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, s, particle(i).color
+                    particle(i).vel.x = particle(i).vel.x * .95
+                    particle(i).vel.y = particle(i).vel.y * .97
+                    particle(i).vel.z = particle(i).vel.z * .95
                 CASE SPARK
-                    'process
-                    particle(i).acc.y = particle(i).acc.y + .02
-                    SELECT CASE particle(i).generation
-                        CASE 1, 2: g = 238: b = 177
-                        CASE 3, 4: g = 222: b = 89
-                        CASE 5, 6: g = 128: b = 50
-                        CASE 7, 8: g = 33: b = 0
-                    END SELECT
-                    a = map(particle(i).generation, 1, 15, 255, 0)
-                    particle(i).color = _RGBA32(255, g, b, a)
-                    IF particle(i).generation > particle(i).maxGeneration THEN particle(i).active = false
-
-                    'show
-                    IF glowRadius > 3 THEN
-                        FOR p = 6 TO 1 STEP -1
-                            particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, p, _RGBA32(238, 216, 94, 15)
-                        NEXT
-                    END IF
-                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, 1, particle(i).color
+                    particle(i).vel.x = particle(i).vel.x * .97 + (RND - .5) * .3
+                    particle(i).vel.y = particle(i).vel.y * .97
+                    particle(i).vel.z = particle(i).vel.z * .97
                 CASE BUSTEDCELL
                     particle(i).vel.x = particle(i).vel.x * .96
                     particle(i).vel.y = particle(i).vel.y * .97 + .08
-                    IF particle(i).generation > particle(i).maxGeneration THEN particle(i).active = false
-                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, 6, _RGBA32(particle(i).red, particle(i).green, particle(i).blue, 60)
-                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, 3, _RGB32(255, 255, 255)
             END SELECT
         END IF
+    NEXT
+
+    IF NOT view3D THEN drawParticles2D
+END SUB
+
+FUNCTION flameStep& (i AS LONG)
+    'How much this particle has cooled down: 0 is the hottest
+    DIM s AS LONG
+    s = INT(particle(i).generation / (particle(i).maxGeneration + 1) * flameSteps)
+    IF s > flameSteps - 1 THEN s = flameSteps - 1
+    flameStep& = s
+END FUNCTION
+
+FUNCTION flameColor~& (s AS LONG)
+    'White-hot, yellow, orange, red, then gone
+    DIM f AS SINGLE
+    f = s / (flameSteps - 1)
+    IF f < .2 THEN
+        flameColor~& = _RGBA32(255, lerp(246, 214, f / .2), lerp(205, 90, f / .2), 210)
+    ELSEIF f < .5 THEN
+        flameColor~& = _RGBA32(255, lerp(214, 125, (f - .2) / .3), lerp(90, 20, (f - .2) / .3), 200)
+    ELSE
+        flameColor~& = _RGBA32(lerp(255, 175, (f - .5) / .5), lerp(125, 20, (f - .5) / .5), lerp(20, 8, (f - .5) / .5), lerp(200, 45, (f - .5) / .5))
+    END IF
+END FUNCTION
+
+FUNCTION particleSize! (i AS LONG)
+    'Flames and embers shrink as they burn out; smoke spreads
+    DIM f AS SINGLE
+    f = particle(i).generation / (particle(i).maxGeneration + 1)
+    SELECT CASE particle(i).kind
+        CASE FIRE: particleSize! = particle(i).w * (1 - f * .7)
+        CASE SMOKE: particleSize! = particle(i).w * (.45 + f * .5)
+        CASE SPARK: particleSize! = particle(i).w * (1 - f * .6)
+        CASE BUSTEDCELL: particleSize! = 14 * (1 - f) + 3
+    END SELECT
+END FUNCTION
+
+FUNCTION sparkSprite& (i AS LONG)
+    'Embers flicker as they cool
+    SELECT CASE particle(i).generation / (particle(i).maxGeneration + 1) + ((particle(i).generation + i) MOD 5) * .05
+        CASE IS < .35: sparkSprite& = HOTSPARK
+        CASE IS < .75: sparkSprite& = WARMSPARK
+        CASE ELSE: sparkSprite& = COLDSPARK
+    END SELECT
+END FUNCTION
+
+FUNCTION sparkColor~& (index AS LONG)
+    SELECT CASE index
+        CASE HOTSPARK: sparkColor~& = _RGB32(255, 225, 130)
+        CASE WARMSPARK: sparkColor~& = _RGB32(255, 150, 40)
+        CASE ELSE: sparkColor~& = _RGB32(225, 60, 15)
+    END SELECT
+END FUNCTION
+
+SUB drawParticles2D
+    'Smoke first, then flames from cold to hot, then everything else
+    DIM i AS LONG, pass AS LONG, s AS LONG, x AS LONG, y AS LONG, r AS SINGLE, c AS _UNSIGNED LONG
+    FOR pass = 0 TO 4
+        FOR i = 1 TO UBOUND(particle)
+            IF particle(i).active THEN
+                x = sx(particle(i).pos.x)
+                y = sy(particle(i).pos.y)
+                r = particleSize(i) * zoom2D
+                SELECT CASE particle(i).kind
+                    CASE SMOKE
+                        IF pass = 0 THEN CircleFill x, y, r, _RGBA32(33, 17, 39, 60 * (1 - particle(i).generation / (particle(i).maxGeneration + 1)))
+                    CASE FIRE
+                        s = flameStep(i)
+                        IF pass = 3 - s \ 4 THEN
+                            c = flameColor(s)
+                            CircleFill x, y, r, _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), _ALPHA32(c) * .25)
+                            CircleFill x, y, r * .6, _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), _ALPHA32(c) * .5)
+                        END IF
+                    CASE SPARK
+                        IF pass = 4 THEN
+                            c = sparkColor(sparkSprite(i))
+                            CircleFill x, y, r + 1, _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), 70)
+                            LINE (x, y)-(sx(particle(i).pos.x - particle(i).vel.x * 2), sy(particle(i).pos.y - particle(i).vel.y * 2)), c
+                        END IF
+                    CASE BUSTEDCELL
+                        IF pass = 4 THEN
+                            CircleFill x, y, 4, _RGBA32(particle(i).red, particle(i).green, particle(i).blue, 60)
+                            CircleFill x, y, 2, _RGB32(255, 255, 255)
+                        END IF
+                END SELECT
+            END IF
+        NEXT
     NEXT
 END SUB
 
@@ -1370,11 +1447,6 @@ SUB drawWorld
     END IF
 END SUB
 
-SUB particleDot (x AS LONG, y AS LONG, r AS LONG, c AS _UNSIGNED LONG)
-    IF view3D THEN EXIT SUB
-    CircleFill sx(x - camera), sy(y - cameraY), r * .8, c
-END SUB
-
 '3D view ---------------------------------------------------------------------------------------------
 'World coordinates are the same as in 2D, plus z: 0 is where the ball flies, positive is closer to the viewer.
 
@@ -1434,19 +1506,20 @@ SUB makeSprites
     _DONTBLEND
     makeSprite 0, _RGB32(255, 250, 225), .8, 0 'ball
     makeSprite 1, _RGB32(238, 200, 94), 0, 0 'glow
-    makeSprite 2, _RGBA32(255, 238, 177, 200), .7, 0 'fire, hot to cold
-    makeSprite 3, _RGBA32(255, 222, 89, 180), .7, 0
-    makeSprite 4, _RGBA32(255, 128, 50, 150), .7, 0
-    makeSprite 5, _RGBA32(255, 33, 0, 90), .7, 0
     FOR i = 0 TO 7
         makeSprite 6 + i, _RGBA32(33, 17, 39, 100 - i * 12), .5, 0 'fading smoke
     NEXT
     makeSprite 14, _RGB32(255, 230, 170), .3, .25 'glass
     makeSprite 15, _RGB32(90, 230, 100), .3, .2 'green glass
-    makeSprite 17, _RGB32(255, 222, 120), .3, 0 'spark
     makeLine WHITELINE, _RGB32(225, 240, 255)
     makeLine GREENLINE, _RGB32(90, 230, 110)
     makeLine STRINGLINE, _RGB32(255, 220, 140)
+    FOR i = 0 TO flameSteps - 1
+        makeSprite FLAME + i, flameColor(i), .15, 0
+    NEXT
+    FOR i = HOTSPARK TO COLDSPARK
+        makeLine i, sparkColor(i)
+    NEXT
     spriteTexture = _COPYIMAGE(t, 33)
     _DEST prevDest
     _FREEIMAGE t
@@ -1616,7 +1689,7 @@ SUB drawSky3D (zone AS LONG, opacity AS LONG)
 END SUB
 
 SUB draw3D
-    DIM i AS LONG, c AS LONG, first AS LONG, s AS SINGLE, x AS SINGLE, away AS SINGLE, above AS SINGLE
+    DIM i AS LONG, c AS LONG, pass AS LONG, first AS LONG, s AS SINGLE, x AS SINGLE, away AS SINGLE, above AS SINGLE
     DIM showBall AS _BYTE
 
     cam3D.sin = SIN(cam3D.yaw)
@@ -1672,30 +1745,35 @@ SUB draw3D
 
     FOR i = 1 TO UBOUND(particle)
         IF particle(i).active AND particle(i).kind = SMOKE THEN
-            s = INT(map(particle(i).generation, 0, particle(i).maxGeneration, 0, 7))
+            s = INT(map(particle(i).generation, 0, particle(i).maxGeneration, 3, 7))
             IF s > 7 THEN s = 7
-            sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, 6, 6 + s
+            sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, particleSize(i), 6 + s
         END IF
     NEXT
 
     IF showBall THEN sprite3D ball.x, ball.y, 0, ball.radius * 2.4 + glowRadius * 1.5, 1
 
+    'flames are drawn from cold to hot, so the trail glows from the inside
+    FOR pass = 2 TO 0 STEP -1
+        FOR i = 1 TO UBOUND(particle)
+            IF particle(i).active AND particle(i).kind = FIRE THEN
+                c = flameStep(i)
+                IF c \ 4 = pass THEN sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, particleSize(i), FLAME + c
+            END IF
+        NEXT
+    NEXT
+
     FOR i = 1 TO UBOUND(particle)
         IF particle(i).active THEN
             SELECT CASE particle(i).kind
-                CASE FIRE
-                    s = map(dist(particle(i).pos.x, particle(i).pos.y, ball.x, ball.y), 0, ball.radius * 5, 10, 4)
-                    IF s < 4 THEN s = 4
-                    c = (particle(i).generation - 1) \ 2
-                    IF c < 0 THEN c = 0
-                    IF c > 3 THEN c = 3
-                    sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, s, 2 + c
                 CASE SPARK
-                    sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, 4, 17
+                    'a short streak along the way it is going
+                    x = particle(i).pos.x - particle(i).vel.x * 2
+                    s = particle(i).pos.y - particle(i).vel.y * 2
+                    line3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, x, s, particle(i).pos.z - particle(i).vel.z * 2, particleSize(i) * 2.5, sparkSprite(i)
                 CASE BUSTEDCELL
-                    s = 14 * (1 - particle(i).generation / (particle(i).maxGeneration + 1)) + 3
                     IF particle(i).red < 200 THEN c = 15 ELSE c = 14
-                    sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, s, c
+                    sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, particleSize(i), c
             END SELECT
         END IF
     NEXT
