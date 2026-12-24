@@ -12,12 +12,15 @@
 '
 OPTION _EXPLICIT
 CONST true = -1, false = 0
-CONST debug = false
 
 TYPE newVector
     x AS SINGLE
     y AS SINGLE
+    z AS SINGLE 'only used by the 3D view; physics is 2D
 END TYPE
+
+DIM SHARED debug AS _BYTE 'run with -debug to enable level skipping, glow and BG keys, and hitboxes
+debug = INSTR(LCASE$(COMMAND$), "-debug") > 0
 
 DIM SHARED gameWidth AS INTEGER, gameHeight AS INTEGER
 DIM SHARED arenaWidth AS INTEGER, arenaHeight AS INTEGER
@@ -49,11 +52,24 @@ DIM SHARED glassSound AS LONG, particlesSound AS LONG
 DIM SHARED nextTetherPoint.x AS LONG, nextTetherPoint.y AS LONG
 DIM SHARED stretchLevel AS INTEGER, stretchingString AS newVector
 DIM SHARED totalPortals AS INTEGER
+DIM SHARED view3D AS _BYTE
+DIM SHARED cam3D.x AS SINGLE, cam3D.y AS SINGLE, cam3D.z AS SINGLE
+DIM SHARED cam3D.sin AS SINGLE, cam3D.cos AS SINGLE
+DIM SHARED blockTexture AS LONG, skyTexture AS LONG, spriteTexture AS LONG
 
 CONST maxGravitationalFloat = 20
 CONST maxGlowRadius = 21
 CONST arenaRatio.x = 15
 CONST arenaRatio.y = 10
+CONST gapHeight = 500 'distance between ceiling and floor
+CONST maxStep = 120 'tallest step between neighboring columns in random levels
+
+'3D view: where the ball sits relative to the camera, and how much the camera looks ahead
+CONST cam3D.yaw = -.7
+CONST cam3D.ballX = -230, cam3D.ballZ = -700
+CONST tunnelFront = 80, tunnelBack = -200
+CONST fogStart = 900, fogEnd = 4500
+CONST spriteSize = 64, spriteCount = 20
 
 gameWidth = 1000
 gameHeight = 650
@@ -71,6 +87,7 @@ arenaHeight = gameHeight * arenaRatio.y
 bgWidth = gameWidth * (arenaRatio.x * 2)
 bgHeight = arenaHeight
 showBG = true
+view3D = true
 
 
 DIM SHARED charSet(255, 1 TO 16, 1 TO 8) AS _UNSIGNED _BYTE
@@ -180,7 +197,12 @@ levelSet = TIMER
 
 deathNoteIndex = _CEIL(RND * UBOUND(deathNote))
 
+makeSprites
+_DISPLAYORDER _HARDWARE , _SOFTWARE
+
 DO
+    findTether
+
     IF _KEYDOWN(13) THEN
         IF NOT waitForRelease AND NOT willRespawn THEN
             IF state <> STRETCHING AND state <> SWINGING THEN
@@ -206,11 +228,14 @@ DO
     END IF
 
     k = _KEYHIT
-    IF k = 9 AND _KEYDOWN(100304) = false THEN GOTO setNewLevel
-    IF k = 9 AND _KEYDOWN(100304) AND level > 1 THEN level = level - 2: GOTO setNewLevel
-    IF k = ASC("B") OR k = ASC("b") THEN showBG = NOT showBG
-    IF k = ASC("W") OR k = ASC("w") THEN IF NOT _KEYDOWN(100304) THEN glowRadius = glowRadius + 3 ELSE glowRadius = glowRadius + 1
-    IF k = ASC("S") OR k = ASC("s") THEN IF NOT _KEYDOWN(100304) THEN glowRadius = glowRadius - 3 ELSE glowRadius = glowRadius - 1
+    IF k = ASC("V") OR k = ASC("v") THEN view3D = NOT view3D
+    IF debug THEN
+        IF k = 9 AND _KEYDOWN(100304) = false THEN GOTO setNewLevel
+        IF k = 9 AND _KEYDOWN(100304) AND level > 1 THEN level = level - 2: GOTO setNewLevel
+        IF k = ASC("B") OR k = ASC("b") THEN showBG = NOT showBG
+        IF k = ASC("W") OR k = ASC("w") THEN IF NOT _KEYDOWN(100304) THEN glowRadius = glowRadius + 3 ELSE glowRadius = glowRadius + 1
+        IF k = ASC("S") OR k = ASC("s") THEN IF NOT _KEYDOWN(100304) THEN glowRadius = glowRadius - 3 ELSE glowRadius = glowRadius - 1
+    END IF
 
     doPhysics
 
@@ -218,11 +243,8 @@ DO
 
     doCamera
 
-    IF willRespawn THEN LINE (0, 0)-STEP(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, 30), BF ELSE CLS
-    IF showBG THEN
-        drawBG
-    END IF
-    drawBlocks
+    checkBlocks
+    drawWorld
 
     IF state = STRETCHING THEN
         stretchLevel = stretchLevel + 10
@@ -250,12 +272,12 @@ DO
             FOR p = 1 TO 10
                 thisParticle = addParticle(stretchingString.x, stretchingString.y, FIRE, 0)
             NEXT
-            ThickLine ball.x + camera, ball.y + cameraY, stretchingString.x + camera, stretchingString.y + cameraY, _RGB32(0, 0, 0), 8
-            ThickLine ball.x + camera, ball.y + cameraY, stretchingString.x + camera, stretchingString.y + cameraY, _RGB32(255, 255, 255), 4
+            IF NOT view3D THEN ThickLine ball.x + camera, ball.y + cameraY, stretchingString.x + camera, stretchingString.y + cameraY, _RGB32(0, 0, 0), 8
+            IF NOT view3D THEN ThickLine ball.x + camera, ball.y + cameraY, stretchingString.x + camera, stretchingString.y + cameraY, _RGB32(255, 255, 255), 4
         END IF
     ELSEIF state = SWINGING THEN
-        ThickLine ball.x + camera, ball.y + cameraY, ball.origin.x + camera, ball.origin.y + cameraY, _RGB32(0, 0, 0), 8
-        ThickLine ball.x + camera, ball.y + cameraY, ball.origin.x + camera, ball.origin.y + cameraY, _RGB32(255, 255, 255), 4
+        IF NOT view3D THEN ThickLine ball.x + camera, ball.y + cameraY, ball.origin.x + camera, ball.origin.y + cameraY, _RGB32(0, 0, 0), 8
+        IF NOT view3D THEN ThickLine ball.x + camera, ball.y + cameraY, ball.origin.x + camera, ball.origin.y + cameraY, _RGB32(255, 255, 255), 4
     END IF
 
     IF NOT willRespawn THEN
@@ -264,10 +286,12 @@ DO
             ty = ball.y + SIN(p) * (RND * ball.radius)
             thisParticle = addParticle(tx, ty, FIRE, 0)
         NEXT
-        FOR p = ball.radius + glowRadius TO ball.radius + 1 STEP -1
-            CircleFill ball.x + camera, ball.y + cameraY, p, _RGBA32(238, 216, 94, map(p, ball.radius + 1, ball.radius + glowRadius, 15, 5))
-        NEXT
-        CircleFill ball.x + camera, ball.y + cameraY, ball.radius, _RGBA32(255, 255, 255, 200)
+        IF NOT view3D THEN
+            FOR p = ball.radius + glowRadius TO ball.radius + 1 STEP -1
+                CircleFill ball.x + camera, ball.y + cameraY, p, _RGBA32(238, 216, 94, map(p, ball.radius + 1, ball.radius + glowRadius, 15, 5))
+            NEXT
+            CircleFill ball.x + camera, ball.y + cameraY, ball.radius, _RGBA32(255, 255, 255, 200)
+        END IF
     END IF
 
     IF state = SWINGING THEN
@@ -279,6 +303,7 @@ DO
     END IF
 
     doParticles
+    IF view3D THEN draw3D
 
     IF state = HALTED THEN
         IF NOT timerSet THEN m$ = "Hold ENTER to start..." ELSE m$ = "Hold ENTER to continue..."
@@ -292,6 +317,11 @@ DO
         END IF
         fontSize = 3
         printLarge _WIDTH / 2 - printWidth(m$) / 2, _HEIGHT / 2 - fontHeight / 2, m$
+        IF NOT timerSet AND NOT willRespawn THEN
+            m$ = "V: switch 2D/3D view"
+            fontSize = 2
+            printLarge _WIDTH / 2 - printWidth(m$) / 2, _HEIGHT / 2 + 40, m$
+        END IF
     END IF
 
     IF timerSet THEN
@@ -333,12 +363,9 @@ DO
         t.m$ = LEFT$(t.m$, INSTR(t.m$, ".") + 1)
         IF _KEYDOWN(13) THEN waitForRelease = true
         DO
-            IF willRespawn THEN LINE (0, 0)-STEP(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, 30), BF ELSE CLS
-            IF showBG THEN
-                drawBG
-            END IF
-            drawBlocks
+            drawWorld
             doParticles
+            IF view3D THEN draw3D
 
             fontSize = 3
             m$ = "You made it in" + t.m$ + " seconds!"
@@ -374,6 +401,8 @@ DO
         ball.y.velocity = 0
         ball.x.acceleration = 0
         ball.x.velocity = 0
+        ballHit = false
+        waitForRelease = true 'in case ENTER is still down from the previous level
         started = false
         state = HALTED
         timerSet = false
@@ -538,12 +567,8 @@ SUB doPhysics
         willRespawn = true
         slowMo
         glowRadius = 3
-        DO
-            ball.y = respawnOffset
-            drawBlocks
-            IF ballHit = false THEN EXIT DO
-            ball.x = ball.x + blockSize / 2
-        LOOP
+        finished = false
+        respawnBall
         ball.y.acceleration = 0
         ball.y.velocity = 0
         ball.x.acceleration = 0
@@ -581,17 +606,7 @@ SUB doCamera
     END IF
 
     IF state = HALTED THEN
-        DIM a AS SINGLE
-        a = ABS(cameraY - new.cameraY)
-        IF a > 3 THEN a = 3
-        IF a < 3 THEN a = 0
-        IF cameraY > new.cameraY THEN
-            cameraY = cameraY - a
-        ELSEIF cameraY < new.cameraY THEN
-            cameraY = cameraY + a
-        ELSE
-            cameraY = new.cameraY
-        END IF
+        cameraY = cameraY + (new.cameraY - cameraY) * .1
     ELSE
         cameraY = new.cameraY
     END IF
@@ -724,7 +739,7 @@ SUB generateArena
 
     IF level < 4 THEN
         READ levelBlocks, levelBlocks
-        IF UBOUND(block) < levelBlocks THEN REDIM block(1 TO totalBlocks) AS newItem
+        IF UBOUND(block) < levelBlocks THEN REDIM block(1 TO levelBlocks * 2) AS newItem
         FOR i = 1 TO levelBlocks
             x = i * blockSize - blockSize
 
@@ -734,7 +749,7 @@ SUB generateArena
             GOSUB addblock
 
             h = arenaHeight
-            y = s1 + 500
+            y = s1 + gapHeight
             s2 = y
             GOSUB addblock
 
@@ -748,6 +763,11 @@ SUB generateArena
             a = a + .1
             IF a > _PI(2) THEN a = a - _PI(2)
             h = arenaHeight * ABS(SIN(a) / 6) * getRND
+            IF i > 0 THEN
+                'keep every step low enough for the ball to get through
+                IF h > s1 + maxStep THEN h = s1 + maxStep
+                IF h < s1 - maxStep THEN h = s1 - maxStep
+            END IF
             s1 = h
             y = 0
             x = i
@@ -755,7 +775,7 @@ SUB generateArena
 
             'bottom block
             h = arenaHeight
-            y = s1 + 500
+            y = s1 + gapHeight
             s2 = y
             x = i
             GOSUB addblock
@@ -765,6 +785,7 @@ SUB generateArena
             GOSUB addGravitator
         NEXT
     END IF
+    makeLevelTextures
     EXIT SUB
 
     level1:
@@ -876,13 +897,11 @@ SUB ThickLine (x, y, x1, y1, c AS _UNSIGNED LONG, t)
 END SUB
 
 SUB drawBlocks
-    DIM margin, j AS LONG, checkOffset AS SINGLE
+    DIM margin, j AS LONG
     DIM i AS SINGLE, y AS SINGLE, h AS SINGLE
     DIM blockSize AS SINGLE
-    DIM s1 AS INTEGER, s2 AS INTEGER
 
     margin = 3
-    ballHit = false
     blockLoopStart = INT(ABS(camera) / (block(1).w / 2)) - 2
     IF blockLoopStart < 1 THEN blockLoopStart = 1
     FOR j = blockLoopStart TO totalBlocks
@@ -893,33 +912,6 @@ SUB drawBlocks
         blockSize = block(j).w
         LINE (i, y - margin)-STEP(blockSize, h + margin), _RGB32(0, 0, 0), BF
         LINE (i + margin, y)-STEP(blockSize - (margin * 2), h - margin), block(j).color, BF
-        IF ballHit = false THEN
-            ballHit = checkCollision(ball.x, ball.y, ball.radius, i, y - margin, blockSize, h + margin)
-        END IF
-
-        IF ball.x > block(j).pos.x AND ball.x < block(j).pos.x + block(j).w AND block(j).pos.y = 0 THEN
-            IF j + 4 <= UBOUND(block) THEN
-                nextTetherPoint.x = block(j + 4).pos.x + block(j + 4).w / 2
-                nextTetherPoint.y = block(j + 4).pos.y + block(j + 4).h
-                s1 = block(j + 4).h
-                s2 = s1 + 500
-                respawnOffset = s1 + ((s2 - s1) / 2)
-                IF STR$(respawnOffset) = STR$(INT(respawnOffset)) THEN
-                    IF respawnOffset >= 328 THEN
-                        checkOffset = respawnOffset - 328
-                        IF checkOffset MOD 3 = 0 THEN respawnOffset = respawnOffset + .1
-                    END IF
-                END IF
-            ELSE
-                nextTetherPoint.x = ball.x + _WIDTH(gameScreen) / 5
-                nextTetherPoint.y = 0
-                finished = true
-            END IF
-            IF nextTetherPoint.x < ball.x THEN
-                nextTetherPoint.x = ball.x + _WIDTH(gameScreen) / 5
-                nextTetherPoint.y = 0
-            END IF
-        END IF
     NEXT
     IF TIMER - levelSet < respawnDelay THEN
         LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, map(TIMER - levelSet, 0, respawnDelay, 255, 0)), BF
@@ -948,6 +940,8 @@ FUNCTION addParticle (x AS SINGLE, y AS SINGLE, kind AS INTEGER, parent AS LONG)
     particle(newParticle).pos.y = y
     particle(newParticle).vel.y = 0
     particle(newParticle).acc.y = 0
+    particle(newParticle).pos.z = 0
+    particle(newParticle).vel.z = 0
     particle(newParticle).kind = kind
     particle(newParticle).parent = parent
     particle(newParticle).generation = 0
@@ -959,9 +953,12 @@ FUNCTION addParticle (x AS SINGLE, y AS SINGLE, kind AS INTEGER, parent AS LONG)
         CASE FIRE
             particle(newParticle).vel.y = SIN(a) * 2
             particle(newParticle).vel.x = COS(a) * 2
+            particle(newParticle).pos.z = (RND - .5) * ball.radius
+            particle(newParticle).vel.z = (RND - .5) * 4
         CASE SPARK
             particle(newParticle).vel.y = SIN(a) * 3
             particle(newParticle).vel.x = COS(a) * 3
+            particle(newParticle).vel.z = (RND - .5) * 6
             particle(newParticle).maxGeneration = 25
         CASE SMOKE
             particle(newParticle).maxGeneration = 15
@@ -1013,6 +1010,7 @@ SUB doParticles
 
             particle(i).vel.x = particle(i).vel.x + particle(i).acc.x
             particle(i).pos.x = particle(i).pos.x + particle(i).vel.x
+            particle(i).pos.z = particle(i).pos.z + particle(i).vel.z
 
             SELECT EVERYCASE particle(i).kind
                 CASE FIRE
@@ -1023,6 +1021,7 @@ SUB doParticles
                         particle(i).generation = 0
                         particle(i).vel.y = 0
                         particle(i).vel.x = 0
+                        particle(i).vel.z = 0
                         particle(i).acc.y = -.4
                         particle(i).acc.x = -.2
                     ELSE
@@ -1045,10 +1044,10 @@ SUB doParticles
                     IF s < 2 THEN s = 2
 
                     IF glowRadius > 3 THEN
-                        CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY, s + 2, _RGBA32(238, 216, 94, 15)
+                        particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, s + 2, _RGBA32(238, 216, 94, 15)
                     END IF
 
-                    CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY, s, particle(i).color
+                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, s, particle(i).color
                 CASE SMOKE
                     'process
                     particle(i).color = _RGBA32(33, 17, 39, map(particle(i).generation, 1, particle(i).maxGeneration, 100, 0))
@@ -1059,7 +1058,7 @@ SUB doParticles
                     s = map(s, 0, ball.radius * 4, 9, 2)
                     IF particle(i).parent > 0 THEN s = 4 'former gravitator cell
                     IF s < 2 THEN s = 2
-                    CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY, s, particle(i).color
+                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, s, particle(i).color
                 CASE SPARK
                     'process
                     particle(i).acc.y = particle(i).acc.y + gravity
@@ -1076,10 +1075,10 @@ SUB doParticles
                     'show
                     IF glowRadius > 3 THEN
                         FOR p = 6 TO 1 STEP -1
-                            CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY, p, _RGBA32(238, 216, 94, 15)
+                            particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, p, _RGBA32(238, 216, 94, 15)
                         NEXT
                     END IF
-                    CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY, 1, particle(i).color
+                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY, 1, particle(i).color
                 CASE GRAVITATOR
                     'particle(i).a = particle(i).a + particle(i).multA
                     'IF particle(i).a > particle(i).maxA OR particle(i).a < particle(i).minA THEN
@@ -1098,6 +1097,8 @@ SUB doParticles
                             k = k + .1
                             particle(j).pos.x = particle(i).pos.x + COS(k) * map(particle(j).pos.x + camera, 0, _WIDTH(0), particle(i).minA, particle(i).maxA)
                             particle(j).pos.y = particle(i).pos.y + SIN(k) * particle(i).b
+                            particle(j).pos.z = COS(k) * particle(i).b
+                            IF view3D THEN particle(j).pos.x = particle(i).pos.x
                         END IF
                     NEXT
 
@@ -1107,11 +1108,13 @@ SUB doParticles
                             k = k + .1
                             particle(j).pos.x = particle(i).pos.x + COS(k) * map(particle(j).pos.x + camera, 0, _WIDTH(0), particle(i).minA, particle(i).maxA / 3)
                             particle(j).pos.y = particle(i).pos.y + SIN(k) * particle(i).b / 4
+                            particle(j).pos.z = COS(k) * particle(i).b / 4
+                            IF view3D THEN particle(j).pos.x = particle(i).pos.x
                         END IF
                     NEXT
 
                     'ball VS gravitator collision detection:
-                    IF debug THEN
+                    IF debug AND NOT view3D THEN
                         LINE (camera + particle(i).pos.x - ball.radius / 2, cameraY + particle(i).pos.y - 180)-STEP(ball.radius, 0), _RGB32(255, 255, 255)
                         LINE (camera + particle(i).pos.x - ball.radius / 2, cameraY + particle(i).pos.y + 180)-STEP(ball.radius, 0), _RGB32(255, 255, 255)
                         LINE (camera + particle(i).pos.x - ball.radius * 2, cameraY + particle(i).pos.y - 30)-STEP(0, 60), _RGB32(255, 255, 255)
@@ -1148,6 +1151,7 @@ SUB doParticles
                                         particle(j).vel.x = COS(RND * _PI(2)) * 10
                                     LOOP UNTIL SGN(particle(j).vel.x) = 1
                                     particle(j).parent = -1
+                                    particle(j).vel.z = (RND - .5) * 14
                                 END IF
                             NEXT
                         ELSEIF ball.x > particle(i).pos.x - ball.radius * 2 AND _
@@ -1168,6 +1172,7 @@ SUB doParticles
                                     'particle(j).vel.y = SIN(rnd * _PI(2)) * 10
                                     particle(j).vel.x = COS(RND * _PI(2)) '* 2
                                     particle(j).parent = -2
+                                    particle(j).vel.z = (RND - .5) * 2
                                 END IF
                             NEXT
                         END IF
@@ -1179,19 +1184,19 @@ SUB doParticles
                     ELSE
                         IF particle(i).parent = -1 THEN
                             FOR j = 6 TO 4 STEP -1
-                                CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 6, _RGBA32(particle(i).red, particle(i).green, particle(i).blue, map(j, 4, 6, 10, 25))
+                                particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 6, _RGBA32(particle(i).red, particle(i).green, particle(i).blue, map(j, 4, 6, 10, 25))
                             NEXT
-                            CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 3, _RGB32(255, 255, 255)
+                            particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 3, _RGB32(255, 255, 255)
                         ELSEIF particle(i).parent = -2 THEN
-                            CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 3, _RGB32(160, 160, 160)
+                            particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 3, _RGB32(160, 160, 160)
                         END IF
                     END IF
                 CASE GRAVITATORCELL
                     'show
                     FOR j = 7 TO 4 STEP -1
-                        CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, j, _RGBA32(particle(i).red, particle(i).green, particle(i).blue, 15)
+                        particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, j, _RGBA32(particle(i).red, particle(i).green, particle(i).blue, 15)
                     NEXT
-                    CircleFill particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 3, _RGB32(255, 244, 238)
+                    particleDot particle(i).pos.x + camera, particle(i).pos.y + cameraY + gravitationalFloat, 3, _RGB32(255, 244, 238)
             END SELECT
         END IF
     NEXT
@@ -1358,4 +1363,336 @@ SUB showHUD
     printLarge fontSize / 2, _HEIGHT - fontHeight + fontSize / 2, hud$
     COLOR _RGB32(255, 255, 255)
     printLarge 0, _HEIGHT - fontHeight, hud$
+END SUB
+
+FUNCTION columnAt& (x AS SINGLE)
+    'Each column is a pair of blocks: ceiling = column * 2 - 1, floor = column * 2
+    DIM c AS LONG
+    c = INT(x / blockSize) + 1
+    IF c < 1 THEN c = 1
+    IF c > totalBlocks \ 2 THEN c = totalBlocks \ 2
+    columnAt& = c
+END FUNCTION
+
+SUB findTether
+    'The string gets attached to the ceiling, two columns ahead of the ball
+    DIM j AS LONG
+    j = (columnAt(ball.x) + 2) * 2 - 1
+    IF j <= totalBlocks THEN
+        nextTetherPoint.x = block(j).pos.x + block(j).w / 2
+        nextTetherPoint.y = block(j).h
+    ELSE
+        nextTetherPoint.x = ball.x + _WIDTH(gameScreen) / 5
+        nextTetherPoint.y = 0
+    END IF
+END SUB
+
+SUB checkBlocks
+    DIM c AS LONG, j AS LONG
+    CONST margin = 3
+    ballHit = false
+    c = columnAt(ball.x)
+    FOR j = (c - 1) * 2 - 1 TO (c + 1) * 2
+        IF j >= 1 AND j <= totalBlocks THEN
+            IF checkCollision(ball.x, ball.y, ball.radius, block(j).pos.x + camera, block(j).pos.y + cameraY - margin, block(j).w, block(j).h + margin) THEN
+                ballHit = true
+                EXIT SUB
+            END IF
+        END IF
+    NEXT
+END SUB
+
+SUB respawnBall
+    'Back to the center of a column, never ahead of where the ball died
+    DIM c AS LONG, ahead AS LONG, ceiling AS SINGLE
+    c = columnAt(ball.x)
+    IF c > 1 AND block(c * 2).pos.x + blockSize / 2 > ball.x THEN c = c - 1
+    IF ball.x > block(c * 2).pos.x + blockSize / 2 THEN ball.x = block(c * 2).pos.x + blockSize / 2
+
+    'Aim for the height of the path ahead, while keeping clear of this column's blocks
+    ahead = c + 2
+    IF ahead > totalBlocks \ 2 THEN ahead = totalBlocks \ 2
+    ceiling = block(c * 2 - 1).h
+    ball.y = block(ahead * 2 - 1).h + gapHeight / 2
+    IF ball.y < ceiling + ball.radius * 4 THEN ball.y = ceiling + ball.radius * 4
+    IF ball.y > ceiling + gapHeight - ball.radius * 4 THEN ball.y = ceiling + gapHeight - ball.radius * 4
+END SUB
+
+SUB drawWorld
+    IF view3D THEN
+        'The software screen becomes a transparent layer for text, on top of the 3D scene
+        CLS , _RGBA32(0, 0, 0, 0)
+        IF TIMER - levelSet < respawnDelay THEN
+            LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, map(TIMER - levelSet, 0, respawnDelay, 255, 0)), BF
+        END IF
+    ELSE
+        IF willRespawn THEN LINE (0, 0)-STEP(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, 30), BF ELSE CLS
+        IF showBG THEN drawBG
+        drawBlocks
+    END IF
+END SUB
+
+SUB particleDot (x AS LONG, y AS LONG, r AS LONG, c AS _UNSIGNED LONG)
+    IF NOT view3D THEN CircleFill x, y, r, c
+END SUB
+
+'3D view ---------------------------------------------------------------------------------------------
+'World coordinates are the same as in 2D, plus z: 0 is where the ball flies, positive is closer to the viewer.
+
+SUB makeLevelTextures
+    'One 4-pixel-wide strip per column. Each of the 4 shades fades vertically into the fog color.
+    DIM t AS LONG, prevDest AS LONG, i AS LONG, shade AS LONG, v AS LONG, f AS SINGLE
+    DIM bright(3) AS SINGLE, c AS _UNSIGNED LONG
+    DIM fr AS SINGLE, fg AS SINGLE, fb AS SINGLE
+
+    bright(0) = .95 'front
+    bright(1) = .5 'sides
+    bright(2) = 1.2 'floor
+    bright(3) = .35 'ceiling
+    fr = level.r * .4: fg = level.g * .4: fb = level.b * .4
+
+    IF blockTexture < -1 THEN _FREEIMAGE blockTexture
+    IF skyTexture < -1 THEN _FREEIMAGE skyTexture
+    prevDest = _DEST
+
+    t = _NEWIMAGE(totalBlocks \ 2 * 4, 128, 32)
+    _DEST t
+    FOR i = 1 TO totalBlocks \ 2
+        c = block(i * 2).color
+        FOR shade = 0 TO 3
+            FOR v = 0 TO 31
+                f = v / 31
+                LINE (i * 4 - 4, shade * 32 + v)-STEP(3, 0), _RGB32(lerp(_RED32(c) * bright(shade), fr, f), lerp(_GREEN32(c) * bright(shade), fg, f), lerp(_BLUE32(c) * bright(shade), fb, f))
+            NEXT
+        NEXT
+    NEXT
+    blockTexture = _COPYIMAGE(t, 33)
+    _DEST prevDest
+    _FREEIMAGE t
+
+    t = _NEWIMAGE(4, 64, 32)
+    _DEST t
+    FOR v = 0 TO 63
+        f = map(v, 0, 63, 1.5, .5)
+        LINE (0, v)-(3, v), _RGB32(fr * f, fg * f, fb * f)
+    NEXT
+    skyTexture = _COPYIMAGE(t, 33)
+    _DEST prevDest
+    _FREEIMAGE t
+END SUB
+
+SUB makeSprites
+    DIM t AS LONG, prevDest AS LONG, i AS LONG
+    prevDest = _DEST
+    t = _NEWIMAGE(spriteSize * spriteCount, spriteSize, 32)
+    _DEST t
+    _DONTBLEND
+    makeSprite 0, _RGB32(255, 250, 225), .8, 0 'ball
+    makeSprite 1, _RGB32(238, 200, 94), 0, 0 'glow
+    makeSprite 2, _RGBA32(255, 238, 177, 200), .7, 0 'fire, hot to cold
+    makeSprite 3, _RGBA32(255, 222, 89, 180), .7, 0
+    makeSprite 4, _RGBA32(255, 128, 50, 150), .7, 0
+    makeSprite 5, _RGBA32(255, 33, 0, 90), .7, 0
+    FOR i = 0 TO 7
+        makeSprite 6 + i, _RGBA32(33, 17, 39, 100 - i * 12), .5, 0 'fading smoke
+    NEXT
+    makeSprite 14, _RGB32(233, 211, 72), .4, .3 'outer ring
+    makeSprite 15, _RGB32(105, 216, 94), .4, .3 'inner ring
+    makeSprite 16, _RGB32(160, 160, 160), .7, 0 'burned ring
+    makeSprite 17, _RGB32(255, 222, 120), .3, 0 'spark
+    LINE (18 * spriteSize, 0)-STEP(spriteSize - 1, spriteSize - 1), _RGB32(255, 255, 255), BF 'string
+    LINE (19 * spriteSize, 0)-STEP(spriteSize - 1, spriteSize - 1), _RGB32(0, 0, 0), BF 'string outline
+    spriteTexture = _COPYIMAGE(t, 33)
+    _DEST prevDest
+    _FREEIMAGE t
+END SUB
+
+SUB makeSprite (index AS LONG, c AS _UNSIGNED LONG, solid AS SINGLE, core AS SINGLE)
+    'A disc of color c, opaque up to radius "solid" then fading out, with an optional white core
+    DIM x AS LONG, y AS LONG, d AS SINGLE, f AS SINGLE, half AS SINGLE
+    half = spriteSize / 2
+    FOR y = 0 TO spriteSize - 1
+        FOR x = 0 TO spriteSize - 1
+            d = dist(x + .5, y + .5, half, half) / (half - 2)
+            f = 1
+            IF d > solid THEN f = (1 - d) / (1 - solid)
+            IF f < 0 THEN f = 0
+            IF solid < .5 THEN f = f * f
+            IF d < core THEN
+                PSET (index * spriteSize + x, y), _RGB32(255, 250, 240)
+            ELSE
+                PSET (index * spriteSize + x, y), _RGBA32(_RED32(c), _GREEN32(c), _BLUE32(c), _ALPHA32(c) * f)
+            END IF
+        NEXT
+    NEXT
+END SUB
+
+SUB toView (x AS SINGLE, y AS SINGLE, z AS SINGLE, vx AS SINGLE, vy AS SINGLE, vz AS SINGLE)
+    DIM dx AS SINGLE, dz AS SINGLE
+    dx = x - cam3D.x
+    dz = z - cam3D.z
+    vx = dx * cam3D.cos - dz * cam3D.sin
+    vy = cam3D.y - y
+    vz = dx * cam3D.sin + dz * cam3D.cos
+END SUB
+
+FUNCTION fogRow! (vz AS SINGLE)
+    DIM f AS SINGLE
+    f = (-vz - fogStart) / (fogEnd - fogStart)
+    IF f < 0 THEN f = 0
+    IF f > 1 THEN f = 1
+    fogRow! = 1 + f * 29
+END FUNCTION
+
+SUB quad3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE, x4 AS SINGLE, y4 AS SINGLE, z4 AS SINGLE, u AS SINGLE, shade AS LONG)
+    DIM ax AS SINGLE, ay AS SINGLE, az AS SINGLE, bx AS SINGLE, by AS SINGLE, bz AS SINGLE
+    DIM cx AS SINGLE, cy AS SINGLE, cz AS SINGLE, dx AS SINGLE, dy AS SINGLE, dz AS SINGLE
+    DIM v AS SINGLE
+    toView x1, y1, z1, ax, ay, az
+    toView x2, y2, z2, bx, by, bz
+    toView x3, y3, z3, cx, cy, cz
+    toView x4, y4, z4, dx, dy, dz
+    IF az > -5 OR bz > -5 OR cz > -5 OR dz > -5 THEN EXIT SUB
+    v = shade * 32
+    _MAPTRIANGLE (u, v + fogRow(az))-(u, v + fogRow(bz))-(u, v + fogRow(cz)), blockTexture TO(ax, ay, az)-(bx, by, bz)-(cx, cy, cz), , _SMOOTH
+    _MAPTRIANGLE (u, v + fogRow(az))-(u, v + fogRow(cz))-(u, v + fogRow(dz)), blockTexture TO(ax, ay, az)-(cx, cy, cz)-(dx, dy, dz), , _SMOOTH
+END SUB
+
+SUB box3D (x AS SINGLE, y1 AS SINGLE, y2 AS SINGLE, u AS SINGLE, isFloor AS _BYTE)
+    DIM x2 AS SINGLE, sideX AS SINGLE
+    x2 = x + blockSize
+    quad3D x, y1, tunnelFront, x2, y1, tunnelFront, x2, y2, tunnelFront, x, y2, tunnelFront, u, 0
+    IF isFloor THEN
+        quad3D x, y1, tunnelFront, x2, y1, tunnelFront, x2, y1, tunnelBack, x, y1, tunnelBack, u, 2
+    ELSE
+        quad3D x, y2, tunnelFront, x2, y2, tunnelFront, x2, y2, tunnelBack, x, y2, tunnelBack, u, 3
+    END IF
+    'only one of the sides can face the camera
+    IF x > cam3D.x THEN sideX = x ELSE sideX = x2
+    quad3D sideX, y1, tunnelFront, sideX, y2, tunnelFront, sideX, y2, tunnelBack, sideX, y1, tunnelBack, u, 1
+END SUB
+
+SUB sprite3D (x AS SINGLE, y AS SINGLE, z AS SINGLE, r AS SINGLE, index AS LONG)
+    DIM vx AS SINGLE, vy AS SINGLE, vz AS SINGLE, u1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE
+    toView x, y, z, vx, vy, vz
+    IF vz > -5 OR ABS(vx) > -vz + r THEN EXIT SUB
+    u1 = index * spriteSize + 1: u2 = u1 + spriteSize - 3: v2 = spriteSize - 2
+    _MAPTRIANGLE (u1, 1)-(u2, 1)-(u2, v2), spriteTexture TO(vx - r, vy + r, vz)-(vx + r, vy + r, vz)-(vx + r, vy - r, vz), , _SMOOTH
+    _MAPTRIANGLE (u1, 1)-(u2, v2)-(u1, v2), spriteTexture TO(vx - r, vy + r, vz)-(vx + r, vy - r, vz)-(vx - r, vy - r, vz), , _SMOOTH
+END SUB
+
+SUB line3D (x1 AS SINGLE, y1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, thickness AS SINGLE, index AS LONG)
+    DIM ax AS SINGLE, ay AS SINGLE, az AS SINGLE, bx AS SINGLE, by AS SINGLE, bz AS SINGLE
+    DIM nx AS SINGLE, ny AS SINGLE, l AS SINGLE, u AS SINGLE
+    toView x1, y1, 0, ax, ay, az
+    toView x2, y2, 0, bx, by, bz
+    l = dist(ax, ay, bx, by)
+    IF l < 1 OR az > -5 OR bz > -5 THEN EXIT SUB
+    nx = -(by - ay) / l * thickness / 2
+    ny = (bx - ax) / l * thickness / 2
+    u = (index + .5) * spriteSize
+    _MAPTRIANGLE (u, 32)-(u, 32)-(u, 32), spriteTexture TO(ax - nx, ay - ny, az)-(ax + nx, ay + ny, az)-(bx + nx, by + ny, bz)
+    _MAPTRIANGLE (u, 32)-(u, 32)-(u, 32), spriteTexture TO(ax - nx, ay - ny, az)-(bx + nx, by + ny, bz)-(bx - nx, by - ny, bz)
+END SUB
+
+SUB drawRings3D (nearSide AS _BYTE)
+    'Rings are drawn in two passes, before and after the fireball, so it visibly flies through them
+    DIM i AS LONG, vx AS SINGLE, vy AS SINGLE, vz AS SINGLE, ballDepth AS SINGLE, sprite AS LONG
+    toView ball.x, ball.y, 0, vx, vy, ballDepth
+    FOR i = 1 TO UBOUND(particle)
+        IF particle(i).active AND (particle(i).kind = GRAVITATORCELL OR particle(i).kind = BUSTEDCELL) THEN
+            toView particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, vx, vy, vz
+            IF (vz > ballDepth) = nearSide THEN
+                IF particle(i).kind = BUSTEDCELL AND particle(i).parent = -2 THEN
+                    sprite = 16
+                ELSEIF particle(i).red = 233 THEN
+                    sprite = 14
+                ELSE
+                    sprite = 15
+                END IF
+                IF sprite = 16 THEN
+                    sprite3D particle(i).pos.x, particle(i).pos.y + gravitationalFloat, particle(i).pos.z, 4, sprite
+                ELSE
+                    sprite3D particle(i).pos.x, particle(i).pos.y + gravitationalFloat, particle(i).pos.z, 11, sprite
+                END IF
+            END IF
+        END IF
+    NEXT
+END SUB
+
+SUB draw3D
+    DIM i AS LONG, c AS LONG, column AS LONG, first AS LONG, x AS SINGLE, h AS SINGLE, u AS SINGLE, s AS SINGLE
+    DIM showBall AS _BYTE
+
+    cam3D.sin = SIN(cam3D.yaw)
+    cam3D.cos = COS(cam3D.yaw)
+    cam3D.x = ball.x - (cam3D.ballX * cam3D.cos + cam3D.ballZ * cam3D.sin)
+    cam3D.z = cam3D.ballX * cam3D.sin - cam3D.ballZ * cam3D.cos
+    cam3D.y = _HEIGHT(gameScreen) / 2 - cameraY
+    showBall = NOT willRespawn AND NOT madeIt
+
+    'The depth buffer can't be cleared while locked (as the previous frame left it), and
+    'QB64-PE only switches modes when something is drawn, hence the invisible triangle.
+    _DEPTHBUFFER ON
+    _MAPTRIANGLE (1, 1)-(1, 1)-(1, 1), skyTexture TO(0, 0, -9000)-(0, 0, -9000)-(0, 0, -9000)
+    _DEPTHBUFFER _CLEAR
+    _MAPTRIANGLE (1, 1)-(2, 1)-(2, 62), skyTexture TO(-9000, 5500, -9000)-(9000, 5500, -9000)-(9000, -5500, -9000), , _SMOOTH
+    _MAPTRIANGLE (1, 1)-(2, 62)-(1, 62), skyTexture TO(-9000, 5500, -9000)-(9000, -5500, -9000)-(-9000, -5500, -9000), , _SMOOTH
+
+    'columns past either end of the level repeat the last one
+    first = INT(ball.x / blockSize) + 1
+    FOR c = first - 12 TO first + 60
+        column = c
+        IF column < 1 THEN column = 1
+        IF column > totalBlocks \ 2 THEN column = totalBlocks \ 2
+        x = (c - 1) * blockSize
+        h = block(column * 2 - 1).h
+        u = column * 4 - 2.5
+        box3D x, h - 2500, h, u, false
+        box3D x, h + gapHeight, h + gapHeight + 2500, u, true
+    NEXT
+
+    'sprites are hidden by blocks but not by each other
+    _DEPTHBUFFER LOCK
+    drawRings3D false
+
+    IF showBall AND (state = STRETCHING OR state = SWINGING) THEN
+        IF state = STRETCHING THEN
+            line3D ball.x, ball.y, stretchingString.x, stretchingString.y, 9, 19
+            line3D ball.x, ball.y, stretchingString.x, stretchingString.y, 5, 18
+        ELSE
+            line3D ball.x, ball.y, ball.origin.x, ball.origin.y, 9, 19
+            line3D ball.x, ball.y, ball.origin.x, ball.origin.y, 5, 18
+        END IF
+    END IF
+
+    FOR i = 1 TO UBOUND(particle)
+        IF particle(i).active AND particle(i).kind = SMOKE THEN
+            s = INT(map(particle(i).generation, 0, particle(i).maxGeneration, 0, 7))
+            IF s > 7 THEN s = 7
+            sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, 9, 6 + s
+        END IF
+    NEXT
+
+    IF showBall THEN
+        sprite3D ball.x, ball.y, 0, ball.radius * 2 + glowRadius * 2, 1
+        sprite3D ball.x, ball.y, 0, ball.radius * 1.2, 0
+    END IF
+
+    FOR i = 1 TO UBOUND(particle)
+        IF particle(i).active THEN
+            IF particle(i).kind = FIRE THEN
+                s = map(dist(particle(i).pos.x, particle(i).pos.y, ball.x, ball.y), 0, ball.radius * 4, 13, 4)
+                IF s < 4 THEN s = 4
+                c = (particle(i).generation - 1) \ 2
+                IF c < 0 THEN c = 0
+                IF c > 3 THEN c = 3
+                sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, s, 2 + c
+            ELSEIF particle(i).kind = SPARK THEN
+                sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, 5, 17
+            END IF
+        END IF
+    NEXT
+
+    drawRings3D true
 END SUB
