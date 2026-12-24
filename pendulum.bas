@@ -26,6 +26,7 @@ DIM SHARED gameWidth AS INTEGER, gameHeight AS INTEGER
 DIM SHARED gameScreen AS LONG
 DIM SHARED level AS LONG 'the color zone the ball is in
 DIM SHARED camera AS SINGLE, cameraY AS SINGLE
+DIM SHARED cameraOffset.x AS SINGLE, cameraOffset.y AS SINGLE 'from the ball to where the camera looks
 DIM SHARED ball.radius, ball.x, ball.y, ball.x.velocity, ball.y.velocity
 DIM SHARED ball.origin.x, ball.origin.y 'where the string is attached
 DIM SHARED ball.angle, ball.arm, ball.spin 'pendulum: angle from vertical, string length, angular velocity
@@ -56,6 +57,7 @@ CONST gravity = .15
 CONST cruiseSpeed = 8.2 'the pace the ball always tends to go back to
 CONST climbForce = .1 'extra push while swinging up, so climbs don't eat all the speed...
 CONST climbMaxSpeed = 11 '...up to this speed
+CONST idleAngle = .4 'how wide the ball swings before the game starts
 CONST throwAngle = .56 'how far ahead the string is thrown, in radians from vertical
 
 'The world is an endless row of columns, each one with a ceiling and a floor
@@ -189,6 +191,7 @@ CONST HALTED = 0
 CONST FALLING = 1
 CONST SWINGING = 2
 CONST STRETCHING = 3
+CONST IDLE = 4 'hanging from the ceiling, waiting for the player
 
 DIM r AS _UNSIGNED _BYTE, g AS _UNSIGNED _BYTE, b AS _UNSIGNED _BYTE
 RESTORE palettes
@@ -232,13 +235,15 @@ DO
     IF debug AND NOT onTitle AND k = 9 THEN startLevel level + 1
 
     IF holding THEN
-        IF NOT waitForRelease AND NOT willRespawn AND (state = HALTED OR state = FALLING) THEN throwString
+        IF NOT waitForRelease AND NOT willRespawn AND (state = IDLE OR state = HALTED OR state = FALLING) THEN throwString
     ELSE
         waitForRelease = false
         IF state = SWINGING OR state = STRETCHING THEN state = FALLING
     END IF
 
-    IF state <> HALTED THEN
+    IF state = IDLE THEN
+        doPhysics
+    ELSEIF state <> HALTED THEN
         doPhysics
         updateWorld
         checkBlocks
@@ -257,7 +262,7 @@ DO
         NEXT
     END IF
     IF state = STRETCHING THEN thisParticle = addParticle(stretchingString.x, stretchingString.y, FIRE, 0)
-    IF state = SWINGING THEN thisParticle = addParticle(ball.origin.x, ball.origin.y, FIRE, 0)
+    IF state = SWINGING OR state = IDLE THEN thisParticle = addParticle(ball.origin.x, ball.origin.y, FIRE, 0)
 
     drawBall2D
     doParticles
@@ -266,7 +271,7 @@ DO
     IF willRespawn THEN
         LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(72, 0, 0, 110), BF
         printCentered _HEIGHT / 2 - 24, 3, deathNote(deathNoteIndex)
-    ELSEIF state = HALTED AND NOT onTitle THEN
+    ELSEIF (state = HALTED OR state = IDLE) AND NOT onTitle THEN
         IF TIMER - hideRed < respawnDelay / 2 THEN
             LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(72, 0, 0, map(TIMER - hideRed, 0, respawnDelay / 2, 110, 0)), BF
         END IF
@@ -391,20 +396,21 @@ DATA 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,255,255
 
 SUB doPhysics
     DIM v AS SINGLE
-    IF state = SWINGING THEN
+    IF state = SWINGING OR state = IDLE THEN
         'A real pendulum: the string has a fixed length and only gravity changes the speed,
         'so the ball never climbs higher than its speed allows and then swings back.
         ball.spin = ball.spin - gravity / ball.arm * SIN(ball.angle)
 
         'Some help on the way down, to get back to the usual pace...
         v = ball.spin * ball.arm
+        IF state = IDLE THEN v = 0 'no help needed, just swing back and forth
         IF ball.angle < 0 AND v > 0 AND v < cruiseSpeed * 1.1 THEN ball.spin = ball.spin + (cruiseSpeed * 1.1 - v) * .04 / ball.arm
 
         '...and a push on the way up, so the ball is released with some strength
         IF ball.angle >= 0 AND ball.angle < .6 AND v > 0 AND v < climbMaxSpeed THEN ball.spin = ball.spin + climbForce / ball.arm
 
         'Holding on for too long wastes the climb: the ball slows down and swings back
-        IF ball.angle > .6 AND ball.spin > 0 THEN ball.spin = ball.spin * .95
+        IF ball.angle > .6 AND v > 0 THEN ball.spin = ball.spin * .95
 
         ball.angle = ball.angle + ball.spin
         ball.x = ball.origin.x + ball.arm * SIN(ball.angle)
@@ -436,7 +442,8 @@ END SUB
 SUB throwString
     'The string flies diagonally ahead until it finds the ceiling
     DIM x AS SINGLE, y AS SINGLE
-    IF state = HALTED THEN ball.x.velocity = cruiseSpeed: ball.y.velocity = 0
+    IF state = HALTED OR state = IDLE THEN ball.x.velocity = cruiseSpeed: ball.y.velocity = 0
+    IF state = IDLE THEN runStart = ball.x: farthest = ball.x
     x = ball.x
     DO
         x = x + 5
@@ -503,8 +510,17 @@ END SUB
 
 SUB doCamera
     DIM target AS SINGLE
-    camera = _WIDTH / 3 - ball.x
-    target = _HEIGHT / 2 - ball.y
+    IF state = IDLE THEN
+        'stand still while the ball swings...
+        cameraOffset.x = ball.origin.x - ball.x
+        cameraOffset.y = ball.origin.y + ball.arm - ball.y
+    ELSE
+        '...then catch up with it
+        cameraOffset.x = cameraOffset.x * .95
+        cameraOffset.y = cameraOffset.y * .95
+    END IF
+    camera = _WIDTH / 3 - ball.x - cameraOffset.x
+    target = _HEIGHT / 2 - ball.y - cameraOffset.y
     IF state = HALTED THEN cameraY = cameraY + (target - cameraY) * .1 ELSE cameraY = target
 END SUB
 
@@ -806,7 +822,7 @@ END SUB
 SUB drawBall2D
     IF view3D OR willRespawn OR hideBall THEN EXIT SUB
     IF state = STRETCHING THEN ThickLine sx(ball.x), sy(ball.y), sx(stretchingString.x), sy(stretchingString.y), _RGB32(255, 240, 200), 3
-    IF state = SWINGING THEN ThickLine sx(ball.x), sy(ball.y), sx(ball.origin.x), sy(ball.origin.y), _RGB32(255, 240, 200), 3
+    IF state = SWINGING OR state = IDLE THEN ThickLine sx(ball.x), sy(ball.y), sx(ball.origin.x), sy(ball.origin.y), _RGB32(255, 240, 200), 3
     FOR p = glowRadius TO 1 STEP -1
         CircleFill sx(ball.x), sy(ball.y), ball.radius * zoom2D + p, _RGBA32(238, 216, 94, 25)
     NEXT
@@ -1153,8 +1169,13 @@ SUB startLevel (zone AS LONG)
     level = zone
     previousZone = zone
     skyBlend = 1
-    ball.x = 250
-    ball.y = -40
+    ball.origin.x = 250
+    ball.origin.y = ceilY(columnAt(ball.origin.x))
+    ball.arm = -40 - ball.origin.y
+    ball.angle = -idleAngle
+    ball.spin = 0
+    ball.x = ball.origin.x + ball.arm * SIN(ball.angle)
+    ball.y = ball.origin.y + ball.arm * COS(ball.angle)
     runStart = ball.x
     farthest = ball.x
     ball.x.velocity = 0
@@ -1169,7 +1190,7 @@ SUB startLevel (zone AS LONG)
     waitForRelease = true 'in case the button is still down from the previous screen
     willRespawn = false
     frameRate = 60
-    state = HALTED
+    state = IDLE
     popup.points = ""
     doCamera
 END SUB
@@ -1604,7 +1625,7 @@ SUB draw3D
     cam3D.pitchCos = COS(cam3D.pitch)
     away = cam3D.ballZ * cam3D.pitchCos
     above = cam3D.ballZ * cam3D.pitchSin
-    cam3D.x = ball.x - (cam3D.ballX * cam3D.cos + away * cam3D.sin)
+    cam3D.x = ball.x + cameraOffset.x - (cam3D.ballX * cam3D.cos + away * cam3D.sin)
     cam3D.z = cam3D.ballX * cam3D.sin - away * cam3D.cos
     cam3D.y = _HEIGHT(gameScreen) / 2 - cameraY + above
     showBall = NOT willRespawn AND NOT hideBall
@@ -1646,7 +1667,7 @@ SUB draw3D
 
     IF showBall THEN
         IF state = STRETCHING THEN line3D ball.x, ball.y, 0, stretchingString.x, stretchingString.y, 0, 9, STRINGLINE
-        IF state = SWINGING THEN line3D ball.x, ball.y, 0, ball.origin.x, ball.origin.y, 0, 9, STRINGLINE
+        IF state = SWINGING OR state = IDLE THEN line3D ball.x, ball.y, 0, ball.origin.x, ball.origin.y, 0, 9, STRINGLINE
     END IF
 
     FOR i = 1 TO UBOUND(particle)
