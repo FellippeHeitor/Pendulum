@@ -743,8 +743,8 @@ SUB updateRings
                         CASE ELSE: words$ = "MIND-BLOWING"
                     END SELECT
                     newPopup words$, "+" + numText$(combo + 1)
+                    'only the center breaks, the outer ring stays
                     burst ring(i).x, ring(i).y + ring(i).center, 50, 105, 216, 94, 6
-                    burst ring(i).x, ring(i).y, 20, 255, 255, 255, 5
                     IF glassSound > 0 THEN _SNDPLAYCOPY glassSound
                 ELSEIF d < reach THEN
                     ring(i).hit = 2
@@ -823,15 +823,22 @@ SUB drawBlocks
 END SUB
 
 SUB drawRing2D (i AS LONG)
-    DIM a AS SINGLE, x AS LONG, y AS LONG, u AS SINGLE
-    IF ring(i).hit = 1 OR ring(i).hit = 2 THEN EXIT SUB
-    IF ring(i).kind = HANGINGRING THEN LINE (sx(ring(i).anchorX), sy(ring(i).anchorY))-(sx(ring(i).x), sy(ring(i).y - ringRadius)), _RGB32(255, 255, 255)
+    'Tilted along with the string it hangs from, like in 3D
+    DIM a AS SINGLE, u AS SINGLE, w AS SINGLE, tiltX AS SINGLE, tiltY AS SINGLE
+    IF ring(i).hit = 2 THEN EXIT SUB
+    tiltX = SIN(ring(i).angle)
+    tiltY = COS(ring(i).angle)
+    IF ring(i).kind = HANGINGRING THEN LINE (sx(ring(i).anchorX), sy(ring(i).anchorY))-(sx(ring(i).x - ringRadius * tiltX), sy(ring(i).y - ringRadius * tiltY)), _RGB32(255, 255, 255)
     FOR a = 0 TO _PI(2) STEP .06
         u = ringRadius * COS(a)
         IF ring(i).kind = TALLRINGS THEN u = u + SGN(u) * tallRing
-        CircleFill sx(ring(i).x + SIN(a) * ringRadius * .4 + u * SIN(ring(i).angle)), sy(ring(i).y + u), 2, _RGB32(255, 255, 255)
-        u = centerRadius * COS(a)
-        CircleFill sx(ring(i).x + SIN(a) * centerRadius * .4 + u * SIN(ring(i).angle)), sy(ring(i).y + ring(i).center + u), 2, _RGB32(105, 216, 94)
+        w = ringRadius * .4 * SIN(a)
+        CircleFill sx(ring(i).x + u * tiltX + w * tiltY), sy(ring(i).y + u * tiltY - w * tiltX), 2, _RGB32(255, 255, 255)
+        IF ring(i).hit <> 1 THEN
+            u = centerRadius * COS(a) + ring(i).center
+            w = centerRadius * .4 * SIN(a)
+            CircleFill sx(ring(i).x + u * tiltX + w * tiltY), sy(ring(i).y + u * tiltY - w * tiltX), 2, _RGB32(105, 216, 94)
+        END IF
     NEXT
 END SUB
 
@@ -1768,11 +1775,11 @@ SUB drawRings3D (nearSide AS _BYTE)
         IF ring(i).anchorX > ball.x - 1000 AND ring(i).anchorX < ball.x + 4000 THEN
             stretch = 0
             IF ring(i).kind = TALLRINGS THEN stretch = tallRing
-            IF ring(i).kind = HANGINGRING AND ring(i).hit <> 1 AND ring(i).hit <> 2 AND NOT nearSide THEN
+            IF ring(i).kind = HANGINGRING AND ring(i).hit <> 2 AND NOT nearSide THEN
                 line3D ring(i).anchorX, ring(i).anchorY, 0, ring(i).x - ringRadius * SIN(ring(i).angle), ring(i).y - ringRadius * COS(ring(i).angle), 0, 5, WHITELINE
             END IF
+            IF ring(i).hit <> 2 THEN circle3D i, ringRadius, stretch, 0, 26, WHITELINE, nearSide
             IF ring(i).hit = 0 OR ring(i).hit = 3 THEN
-                circle3D i, ringRadius, stretch, 0, 26, WHITELINE, nearSide
                 'the hotter the streak, the brighter the center
                 circle3D i, centerRadius, 0, ring(i).center, 18 + combo * 4, GREENLINE, nearSide
             END IF
