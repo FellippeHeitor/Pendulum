@@ -2,18 +2,21 @@
 '-----------------------------------------------------------------------------------------------------
 'First the 2D game is built piece by piece, then the very same world is drawn in 3D.
 '
-'The code on the right side of the window comes from pendulum.bas itself, embedded when this program
-'is compiled, so it always matches the game. Compile again after changing the game.
+'This file needs nothing else. It runs in QB64-PE and in the browser, with QBJS (https://qbjs.org).
 '
-'Options:
+'The code on the right side of the window comes from pendulum.bas. The lines that the lessons show are
+'copied at the end of this file, in SUB defineGameLines. After changing the game, use -excerpts to
+'write that SUB again, and paste it here.
+'
+'Options (QB64-PE only):
 '    -step 12          start at step 12
 '    -tour 8           go to the next step by itself every 8 seconds
-'    -check file.txt   write to a file whatever doesn't fit or can't be found in pendulum.bas, and quit
+'    -check file.txt   write to a file whatever doesn't fit or can't be found in the game's code, and quit
+'    -excerpts path/pendulum.bas file.txt    write to a file a new SUB defineGameLines, and quit
 '
 OPTION _EXPLICIT
-$EMBED:'./pendulum.bas','game'
 
-CONST TRUE = -1, FALSE = 0
+CONST TRUE = -1, FALSE = 0 'uppercase because QBJS can't redefine JavaScript's own true and false
 
 'Window: the stage where everything moves, with the text below it and the code at the right
 CONST winW = 1440, winH = 800
@@ -40,9 +43,10 @@ DIM SHARED lessonTitle(1 TO 120) AS STRING, lessonText(1 TO 120) AS STRING, less
 DIM SHARED chapterTitle(1 TO 40) AS STRING, chapterStart(1 TO 40) AS LONG, totalChapters AS LONG
 DIM SHARED codeText(1 TO 3000) AS STRING, codeKind(1 TO 3000) AS _BYTE, totalCode AS LONG
 CONST CODEHEAD = 1, CODEGAME = 2, CODEIDEA = 3
-REDIM SHARED gameLine(1 TO 100) AS STRING
-DIM SHARED totalGameLines AS LONG, problems AS STRING
+REDIM SHARED gameLine(1 TO 1000) AS STRING, gameLineNumber(1 TO 1000) AS LONG, gameLineUsed(1 TO 1000) AS _BYTE
+DIM SHARED totalGameLines AS LONG, nextGameLine AS LONG, problems AS STRING
 DIM SHARED current AS LONG, phaseT AS LONG, visualT AS LONG, activeMarks AS STRING
+DIM SHARED inComment AS _BYTE 'the row of code being drawn goes on with a comment; see codeRow
 DIM SHARED panelDirty AS _BYTE, showContents AS _BYTE, keywords AS STRING
 
 'What each step shows
@@ -146,6 +150,7 @@ DIM SHARED trail(1 TO 400) AS newVector, totalTrail AS LONG
 DIM SHARED cellDepth(0 TO 19, 0 TO 12) AS SINGLE, cellOwner(0 TO 19, 0 TO 12) AS LONG
 
 DIM i AS LONG, j AS LONG, r AS LONG, g AS LONG, b AS LONG, tourSeconds AS SINGLE, a$, startAt AS LONG
+DIM checkFile$, gameFile$, excerptsFile$
 
 RESTORE palettes
 FOR i = 1 TO totalPalettes
@@ -176,7 +181,12 @@ stage = _NEWIMAGE(stageW, stageH, 32)
 flatLayer = _NEWIMAGE(stageW, stageH, 32)
 inset = _NEWIMAGE(400, 260, 32)
 solidTexture = _NEWIMAGE(1, 1, 32)
-_DONTBLEND solidTexture
+$IF WEB THEN
+    reset3D
+$ELSE
+    _DONTBLEND solidTexture
+    _DISPLAYORDER _HARDWARE , _SOFTWARE
+$END IF
 loadFonts
 _PRINTMODE _KEEPBACKGROUND
 _PRINTMODE _KEEPBACKGROUND , stage
@@ -188,21 +198,28 @@ gravity = .15: cruiseSpeed = 8.2
 gameYaw = -.55: gamePitch = .15: gameDistance = 900
 keywords = "|AS|ELSE|ELSEIF|END|IF|THEN|FOR|TO|NEXT|STEP|DO|LOOP|UNTIL|WHILE|WEND|SUB|FUNCTION|SELECT|CASE|IS|TYPE|CONST|DIM|SHARED|STATIC|LINE|SIN|COS|TAN|ABS|INT|RND|SGN|AND|OR|NOT|MOD|EXIT|BF|SINGLE|LONG|INTEGER|READ|DATA|CLS|TIMER|PSET|REDIM|RESTORE|_BYTE|_LIMIT|_DISPLAY|_MAPTRIANGLE|_SMOOTH|_DEPTHBUFFER|_RGB32|_RGBA32|_RED32|_GREEN32|_BLUE32|_ALPHA32|_ATAN2|_WIDTH|_HEIGHT|_PI|_DEST|_KEYDOWN|_KEYHIT|_MOUSEBUTTON|_MOUSEINPUT|_NEWIMAGE|_COPYIMAGE|_SETALPHA|_PUTIMAGE|_BLEND|_DONTBLEND|_SNDPLAYCOPY|_HYPOT|_UNSIGNED|_CLEAR|"
 
-loadGameSource
+startAt = 1
+$IF WEB THEN
+    'no command line in a browser
+$ELSE
+    FOR i = 1 TO _COMMANDCOUNT
+        a$ = COMMAND$(i + 1)
+        SELECT CASE LCASE$(COMMAND$(i))
+            CASE "-step": startAt = VAL(a$)
+            CASE "-tour": tourSeconds = VAL(a$)
+            CASE "-check": checkFile$ = a$
+            CASE "-excerpts": gameFile$ = a$: excerptsFile$ = COMMAND$(i + 2)
+        END SELECT
+    NEXT
+$END IF
+
+IF LEN(gameFile$) THEN loadGameFile gameFile$ ELSE defineGameLines
 defineSteps
+IF LEN(excerptsFile$) THEN writeExcerpts excerptsFile$: SYSTEM
+IF LEN(checkFile$) THEN checkLessons checkFile$: SYSTEM
 makeSprites
 makeBlockTextures
-_DISPLAYORDER _HARDWARE , _SOFTWARE
 
-startAt = 1
-FOR i = 1 TO _COMMANDCOUNT
-    a$ = COMMAND$(i + 1)
-    SELECT CASE LCASE$(COMMAND$(i))
-        CASE "-step": startAt = VAL(a$)
-        CASE "-tour": tourSeconds = VAL(a$)
-        CASE "-check": checkLessons a$: SYSTEM
-    END SELECT
-NEXT
 IF startAt < 1 THEN startAt = 1
 IF startAt > totalSteps THEN startAt = totalSteps
 goToStep startAt
@@ -225,15 +242,12 @@ DO
 
     _DEST 0
     IF panelDirty THEN drawPanels
-    'replaces what was there, transparency included, so the 3D scene underneath shows through
-    _DONTBLEND 0: _DONTBLEND stage
-    _PUTIMAGE (0, stageTop), stage, 0
-    _BLEND 0: _BLEND stage
+    showStage
 
     phaseT = phaseT + 1
     visualT = visualT + 1
     _DISPLAY
-    _LIMIT 60
+    nextFrame
 LOOP
 
 'The lessons -----------------------------------------------------------------------------------------
@@ -712,25 +726,66 @@ SUB defineSteps
     game "", "CONST gravity", "CONST cruiseSpeed"
     game "", "CONST cam3D.yaw", "CONST cam3D.ballX"
     game "", "palettes:", "DATA 66"
-    idea "'to see what you changed in the lessons,"
-    idea "'compile pendulumTutorial.bas again"
+    idea "'the game is at"
+    idea "'github.com/FellippeHeitor/Pendulum"
 END SUB
 
 'Lessons ---------------------------------------------------------------------------------------------
 
-SUB loadGameSource
-    DIM s$, p AS LONG, q AS LONG
-    s$ = _EMBEDDED$("game") + CHR$(10)
-    p = 1
-    DO
-        q = INSTR(p, s$, CHR$(10))
-        IF q = 0 THEN EXIT DO
-        totalGameLines = totalGameLines + 1
-        IF totalGameLines > UBOUND(gameLine) THEN REDIM _PRESERVE gameLine(1 TO totalGameLines + 999) AS STRING
-        gameLine(totalGameLines) = MID$(s$, p, q - p)
-        IF RIGHT$(gameLine(totalGameLines), 1) = CHR$(13) THEN gameLine(totalGameLines) = LEFT$(gameLine(totalGameLines), q - p - 1)
-        p = q + 1
+SUB srcAt (n AS LONG)
+    'the next lines of code start at this line of pendulum.bas
+    nextGameLine = n
+END SUB
+
+SUB src (text$)
+    'a line of pendulum.bas
+    totalGameLines = totalGameLines + 1
+    IF totalGameLines > UBOUND(gameLine) THEN
+        REDIM _PRESERVE gameLine(1 TO totalGameLines + 999) AS STRING
+        REDIM _PRESERVE gameLineNumber(1 TO totalGameLines + 999) AS LONG
+        REDIM _PRESERVE gameLineUsed(1 TO totalGameLines + 999) AS _BYTE
+    END IF
+    gameLine(totalGameLines) = text$
+    gameLineNumber(totalGameLines) = nextGameLine
+    nextGameLine = nextGameLine + 1
+END SUB
+
+SUB loadGameFile (file$)
+    'the whole game, to choose the excerpts again
+    DIM l$
+    IF NOT _FILEEXISTS(file$) THEN problems = "Not found: " + file$ + CHR$(10): EXIT SUB
+    srcAt 1
+    OPEN file$ FOR INPUT AS #1
+    DO UNTIL EOF(1)
+        LINE INPUT #1, l$
+        src l$
     LOOP
+    CLOSE #1
+END SUB
+
+SUB writeExcerpts (file$)
+    'the lines of the game that the lessons use, as a SUB to be pasted in this file
+    DIM i AS LONG, j AS LONG, l$, q$, wasUsed AS _BYTE
+    q$ = CHR$(34)
+    OPEN file$ FOR OUTPUT AS #1
+    PRINT #1, problems;
+    PRINT #1, "SUB defineGameLines"
+    PRINT #1, "    'The lines of pendulum.bas that the lessons show. Written by the option -excerpts."
+    FOR i = 1 TO totalGameLines
+        IF gameLineUsed(i) THEN
+            IF NOT wasUsed THEN PRINT #1, "    srcAt" + STR$(gameLineNumber(i))
+            l$ = gameLine(i)
+            j = INSTR(l$, q$)
+            DO WHILE j > 0
+                l$ = LEFT$(l$, j - 1) + q$ + " + CHR$(34) + " + q$ + MID$(l$, j + 1)
+                j = INSTR(j + 16, l$, q$)
+            LOOP
+            PRINT #1, "    src " + q$ + l$ + q$
+        END IF
+        wasUsed = gameLineUsed(i)
+    NEXT
+    PRINT #1, "END SUB"
+    CLOSE #1
 END SUB
 
 SUB chapter (title$)
@@ -783,7 +838,10 @@ SUB game (after$, from$, until$)
     'with after$, to the one that starts with until$
     DIM i AS LONG, j AS LONG, first AS LONG, last AS LONG, indent AS LONG, n AS LONG
     first = 1
-    IF LEN(after$) THEN first = findLine(after$, 1)
+    IF LEN(after$) THEN
+        first = findLine(after$, 1)
+        IF first THEN gameLineUsed(first) = TRUE
+    END IF
     IF first THEN first = findLine(from$, first)
     IF first THEN
         IF LEN(until$) THEN last = findLine(until$, first) ELSE last = first
@@ -793,7 +851,7 @@ SUB game (after$, from$, until$)
         problems = problems + "Step" + STR$(totalSteps) + ": not found: " + after$ + " / " + from$ + " / " + until$ + CHR$(10)
         EXIT SUB
     END IF
-    addCode "pendulum.bas, line" + STR$(first), CODEHEAD
+    addCode "pendulum.bas, line " + num$(gameLineNumber(first), 0), CODEHEAD
     indent = 999
     FOR i = first TO last
         n = LEN(gameLine(i)) - LEN(LTRIM$(gameLine(i)))
@@ -801,6 +859,7 @@ SUB game (after$, from$, until$)
     NEXT
     FOR j = first TO last
         addCode MID$(gameLine(j), indent + 1), CODEGAME
+        gameLineUsed(j) = TRUE
     NEXT
 END SUB
 
@@ -837,7 +896,7 @@ SUB checkLessons (file$)
 END SUB
 
 SUB goToStep (n AS LONG)
-    DIM oldVisual AS LONG
+    DIM oldVisual AS LONG, i AS LONG
     IF current > 0 THEN oldVisual = lesson(current).visual
     current = n
     phaseT = 0
@@ -846,7 +905,7 @@ SUB goToStep (n AS LONG)
         visualT = 0
         orbitYaw = 0: orbitPitch = 0
     END IF
-    ERASE sliderTouched
+    FOR i = 1 TO UBOUND(sliderTouched): sliderTouched(i) = FALSE: NEXT
     sliderGrab = 0
     fogScale = 1: quadGrow = 1: columnParts = 255: growPart = 0: segmentLimit = 40
     gravity = .15: cruiseSpeed = 8.2
@@ -888,7 +947,12 @@ SUB readInput
 
     k = _KEYHIT
     SELECT CASE k
-        CASE 27: IF showContents THEN showContents = FALSE ELSE SYSTEM
+        CASE 27
+            $IF WEB THEN
+                showContents = FALSE 'nowhere to quit to in a browser
+            $ELSE
+                IF showContents THEN showContents = FALSE ELSE SYSTEM
+            $END IF
         CASE 19712, 20736: IF current < totalSteps THEN goToStep current + 1
         CASE 19200, 18688: IF current > 1 THEN goToStep current - 1
         CASE ASC("c"), ASC("C"), 9: showContents = NOT showContents
@@ -902,7 +966,7 @@ SUB readInput
         END SELECT
         IF showContents AND onStage THEN
             i = contentsAt(mx, my - stageTop)
-            IF i > 0 THEN goToStep chapterStart(i): mouseDown = FALSE
+            IF i > 0 THEN goToStep chapterStart(i): mouseClick = FALSE 'or it would reach what the new step has there
         ELSEIF onStage AND my - stageTop < sliderTop THEN
             orbiting = TRUE
             orbitX = mx: orbitY = my
@@ -954,6 +1018,13 @@ END FUNCTION
 
 SUB loadFonts
     DIM mono$, sans$, bold$, f$, i AS LONG
+$IF WEB THEN
+    'whatever the browser has, in sizes that match QB64's, which include the space between lines
+    codeFont = _LOADFONT("Menlo, Consolas, 'DejaVu Sans Mono', monospace", 13)
+    textFont = _LOADFONT("Arial, 'Liberation Sans', sans-serif", 17.4)
+    labelFont = _LOADFONT("Arial, 'Liberation Sans', sans-serif", 14.8)
+    titleFont = _LOADFONT("Arial, 'Liberation Sans', sans-serif", "bold 23.5px")
+$ELSE
     RESTORE fontFiles
     FOR i = 1 TO 12
         READ f$
@@ -970,6 +1041,7 @@ SUB loadFonts
     IF textFont <= 0 THEN textFont = 16
     IF labelFont <= 0 THEN labelFont = 16
     IF titleFont <= 0 THEN titleFont = 16
+$END IF
     EXIT SUB
     fontFiles:
     DATA "/System/Library/Fonts/Menlo.ttc","/System/Library/Fonts/Supplemental/Arial.ttf","/System/Library/Fonts/Supplemental/Arial Bold.ttf"
@@ -1018,7 +1090,10 @@ SUB button (id AS LONG, x AS LONG, text$, enabled AS _BYTE)
     DIM c AS _UNSIGNED LONG
     c = cLine
     IF hoverButton = id AND enabled THEN c = &HFF5A5480~&
-    IF id = 2 AND enabled THEN c = &HFFB86A10~&: IF hoverButton = id THEN c = &HFFD98520~&
+    IF id = 2 AND enabled THEN
+        c = &HFFB86A10~&
+        IF hoverButton = id THEN c = &HFFD98520~&
+    END IF
     LINE (x, footTop + 6)-STEP(140, 32), c, BF
     _FONT labelFont
     IF enabled THEN COLOR cWhite ELSE COLOR &HFF6A6684~&
@@ -1052,7 +1127,7 @@ END FUNCTION
 
 FUNCTION drawCode& (n AS LONG, visible AS _BYTE)
     'Code of a step, long lines wrapped. Returns where it ends.
-    DIM i AS LONG, y AS LONG, rest$, piece$, columns AS LONG, indent AS LONG, p AS LONG, lit AS _BYTE, inComment AS _BYTE
+    DIM i AS LONG, y AS LONG, rest$, piece$, columns AS LONG, indent AS LONG, p AS LONG, lit AS _BYTE
     _FONT codeFont
     columns = (codeW - 40) \ _PRINTWIDTH("W")
     y = stageTop + 10
@@ -1084,7 +1159,7 @@ FUNCTION drawCode& (n AS LONG, visible AS _BYTE)
                     LINE (codeLeft + 1, y - 1)-(winW, y + 16), &HFF3B2E14~&, BF
                     LINE (codeLeft + 1, y - 1)-(codeLeft + 5, y + 16), cOrange, BF
                 END IF
-                IF visible THEN codeRow codeLeft + 20, y, piece$, inComment
+                IF visible THEN codeRow codeLeft + 20, y, piece$
                 y = y + 18
             LOOP WHILE LEN(rest$)
         END IF
@@ -1105,8 +1180,8 @@ FUNCTION isMarked%% (text$)
     LOOP
 END FUNCTION
 
-SUB codeRow (x AS LONG, y AS LONG, text$, inComment AS _BYTE)
-    'One row of code, colored
+SUB codeRow (x AS LONG, y AS LONG, text$)
+    'One row of code, colored. Sets inComment if it ends in one, for the next row of a wrapped line.
     DIM i AS LONG, j AS LONG, ch$, w AS LONG, c AS _UNSIGNED LONG, word$
     w = _PRINTWIDTH("W")
     i = 1
@@ -1210,15 +1285,31 @@ SUB tag (x AS SINGLE, y AS SINGLE, text$, c AS _UNSIGNED LONG)
 END SUB
 
 SUB tri2D (x1 AS SINGLE, y1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, c AS _UNSIGNED LONG)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = QB.getImage(QB.func__Dest()).getContext("2d");
+    g.fillStyle = QB.colorToRGB(c).rgba();
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.lineTo(x3, y3); g.fill();
+$END IF
+$ELSE
     DIM d AS LONG
     d = _DEST
     _DEST solidTexture
     PSET (0, 0), c
     _DEST d
     _MAPTRIANGLE (0, 0)-(0, 0)-(0, 0), solidTexture TO(x1, y1)-(x2, y2)-(x3, y3)
+$END IF
 END SUB
 
 SUB thick (x1 AS SINGLE, y1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, w AS SINGLE, c AS _UNSIGNED LONG)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    // in one piece, or the smooth edges of two triangles would leave a line between them
+    var g = QB.getImage(QB.func__Dest()).getContext("2d");
+    g.strokeStyle = QB.colorToRGB(c).rgba(); g.lineWidth = w;
+    g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
+$END IF
+$ELSE
     DIM l AS SINGLE, nx AS SINGLE, ny AS SINGLE
     l = dist(x1, y1, x2, y2)
     IF l < .5 THEN EXIT SUB
@@ -1226,6 +1317,7 @@ SUB thick (x1 AS SINGLE, y1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, w AS SINGLE, 
     ny = (x2 - x1) / l * w / 2
     tri2D x1 - nx, y1 - ny, x1 + nx, y1 + ny, x2 + nx, y2 + ny, c
     tri2D x1 - nx, y1 - ny, x2 + nx, y2 + ny, x2 - nx, y2 - ny, c
+$END IF
 END SUB
 
 SUB arrow (x1 AS SINGLE, y1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, c AS _UNSIGNED LONG)
@@ -1342,10 +1434,7 @@ SUB drawBothViews (blend AS SINGLE)
             gameView
             drawFlat
             _DEST stage
-            _SETALPHA opacity * 255, , flatLayer
-            _DONTBLEND stage: _DONTBLEND flatLayer
-            _PUTIMAGE (0, 0), flatLayer, stage
-            _BLEND stage: _BLEND flatLayer
+            showFlatLayer opacity
         END IF
     END IF
 END SUB
@@ -1916,7 +2005,9 @@ SUB showFire (phase AS LONG)
             i = liveParticle(1)
             IF particle(i).kind = FIRE THEN addTrail particle(i).pos.x, particle(i).pos.y, 0
             doParticles
-            IF totalLive > 0 THEN IF particle(liveParticle(1)).kind = SMOKE THEN totalLive = 0: totalFree = 0
+            IF totalLive > 0 THEN
+                IF particle(liveParticle(1)).kind = SMOKE THEN totalLive = 0: totalFree = 0
+            END IF
         END IF
         FOR i = 2 TO totalTrail
             LINE (sx(trail(i - 1).x), sy(trail(i - 1).y))-(sx(trail(i).x), sy(trail(i).y)), cLine
@@ -1965,7 +2056,13 @@ SUB showFire (phase AS LONG)
         i = (phaseT \ 12) MOD flameSteps
         LINE (68 + i * 60, 422)-STEP(60, 60), cWhite, B
         f = i / (flameSteps - 1)
-        IF f < .2 THEN setMarks "f < .2" ELSE IF f < .5 THEN setMarks "f < .5" ELSE setMarks "lerp(255, 175"
+        IF f < .2 THEN
+            setMarks "f < .2"
+        ELSEIF f < .5 THEN
+            setMarks "f < .5"
+        ELSE
+            setMarks "lerp(255, 175"
+        END IF
     ELSE
         fixedView 0, 0, .8
         ancX = 170: ancY = 270
@@ -2114,7 +2211,8 @@ SUB showToView (phase AS LONG)
     lookAt ball.x, ball.y, 0, gameYaw, gamePitch, 900, -270
 
     IF phase < 4 THEN
-        IF phase >= 2 THEN moved = 1: IF phase = 2 THEN moved = ease(phaseT, 40, 130)
+        IF phase >= 2 THEN moved = 1
+        IF phase = 2 THEN moved = ease(phaseT, 40, 130)
         IF phase = 3 THEN turned = ease(phaseT, 40, 160)
         col = &HFF242134~&
         FOR i = -10 TO 10
@@ -2587,7 +2685,7 @@ SUB showSprites (phase AS LONG)
             p(i).x = -130 + 80: IF i = 1 OR i = 4 THEN p(i).x = -130 - 80
             p(i).y = -80: IF i > 2 THEN p(i).y = 80
             toView p(i).x, p(i).y, 0
-            p(i) = eye
+            p(i).x = eye.x: p(i).y = eye.y: p(i).z = eye.z
         NEXT
         u1 = 1
         tri3D u1, 1, u1 + 61, 1, u1 + 61, 62, spriteTexture, p(1).x, p(1).y, p(1).z, p(2).x, p(2).y, p(2).z, p(3).x, p(3).y, p(3).z
@@ -2926,7 +3024,11 @@ SUB pilotPlan
                 IF nextRing > 0 THEN
                     IF ball.x >= ring(nextRing).x AND ball.x - ball.x.velocity < ring(nextRing).x THEN
                         missedBy = ABS(ball.y - ring(nextRing).y)
-                        IF missedBy < 30 THEN points = points + 60 ELSE IF missedBy < 85 THEN points = points + 25
+                        IF missedBy < 30 THEN
+                            points = points + 60
+                        ELSEIF missedBy < 85 THEN
+                            points = points + 25
+                        END IF
                     END IF
                 END IF
             NEXT
@@ -3080,9 +3182,16 @@ END SUB
 SUB begin3D
     'Opens a hole in the stage, so the 3D scene underneath shows through. See draw3D in pendulum.bas
     'about the invisible triangle.
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    QB.getImage(stage).getContext("2d").clearRect(0, 0, stageW, stageH);
+    if (window.tutorial3D) { window.tutorial3D.used = true; }
+$END IF
+$ELSE
     _DONTBLEND
     LINE (0, 0)-(stageW, stageH), _RGBA32(0, 0, 0, 0), BF
     _BLEND
+$END IF
     depth3D DEPTHON
     tri3D 1, 1, 1, 1, 1, 1, skyTexture, 0, 0, -9000, 0, 0, -9000, 0, 0, -9000
     depth3D DEPTHCLEAR
@@ -3090,6 +3199,19 @@ SUB begin3D
 END SUB
 
 SUB depth3D (mode AS LONG)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = window.tutorial3D;
+    if (g) {
+        var gl = g.gl; g.flush();
+        if (mode == 2) { gl.depthMask(true); gl.clear(gl.DEPTH_BUFFER_BIT); }
+        else {
+            if (mode == 3) gl.disable(gl.DEPTH_TEST); else gl.enable(gl.DEPTH_TEST);
+            gl.depthMask(mode == 1); gl.uniform1f(g.cut, mode == 1 ? .001 : 0);
+        }
+    }
+$END IF
+$ELSE
     DIM prevDest AS LONG
     prevDest = _DEST
     _DEST 0
@@ -3100,9 +3222,53 @@ SUB depth3D (mode AS LONG)
         CASE DEPTHOFF: _DEPTHBUFFER OFF
     END SELECT
     _DEST prevDest
+$END IF
 END SUB
 
 SUB tri3D (u1 AS SINGLE, v1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE, u3 AS SINGLE, v3 AS SINGLE, tex AS LONG, x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = window.tutorial3D;
+    if (!g) {
+        g = window.tutorial3D = { data: new Float32Array(5 * 60000), n: 0, tex: 0, used: true, mode: 1, texs: {}, canvas: document.createElement("canvas") };
+        g.canvas.width = stageW; g.canvas.height = stageH;
+        var gl = g.gl = g.canvas.getContext("webgl", { alpha: false, antialias: true, preserveDrawingBuffer: true });
+        var sh = function(t, s) { var o = gl.createShader(t); gl.shaderSource(o, s); gl.compileShader(o); gl.attachShader(g.prog, o); };
+        g.prog = gl.createProgram();
+        // "focus" is the distance from the eye to the stage, in pixels
+        sh(gl.VERTEX_SHADER, "attribute vec3 p; attribute vec2 t; varying vec2 v; void main() { v = t; gl_Position = vec4(p.x * " + (focus * 2 / stageW).toFixed(6) + ", p.y * " + (focus * 2 / stageH).toFixed(6) + ", -p.z * 1.0002 - 2.0002, -p.z); }");
+        sh(gl.FRAGMENT_SHADER, "precision mediump float; varying vec2 v; uniform sampler2D s; uniform float cut; void main() { vec4 c = texture2D(s, v); if (c.a < cut) discard; gl_FragColor = c; }");
+        gl.linkProgram(g.prog); gl.useProgram(g.prog);
+        if (!gl.getProgramParameter(g.prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(g.prog));
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.enableVertexAttribArray(0); gl.enableVertexAttribArray(1);
+        var p = gl.getAttribLocation(g.prog, "p"), t = gl.getAttribLocation(g.prog, "t");
+        gl.vertexAttribPointer(p, 3, gl.FLOAT, false, 20, 0); gl.vertexAttribPointer(t, 2, gl.FLOAT, false, 20, 12);
+        gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+        g.cut = gl.getUniformLocation(g.prog, "cut"); gl.uniform1f(g.cut, .001);
+        g.flush = function() {
+            if (g.n) { gl.bufferData(gl.ARRAY_BUFFER, g.data.subarray(0, g.n), gl.STREAM_DRAW); gl.drawArrays(gl.TRIANGLES, 0, g.n / 5); g.n = 0; }
+        };
+    }
+    if (g.tex != tex || g.n > 290000) {
+        g.flush();
+        var gl = g.gl, o = g.texs[tex];
+        if (!o) {
+            var c = QB.getImage(tex);
+            o = g.texs[tex] = { t: gl.createTexture(), w: c.width, h: c.height };
+            gl.bindTexture(gl.TEXTURE_2D, o.t);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, o.t);
+        g.tex = tex; g.w = o.w; g.h = o.h;
+    }
+    g.data.set([x1, y1, z1, u1 / g.w, v1 / g.h, x2, y2, z2, u2 / g.w, v2 / g.h, x3, y3, z3, u3 / g.w, v3 / g.h], g.n);
+    g.n += 15;
+$END IF
+$ELSE
     'QB64 looks at the 3D world through the center of the window. To look through the center of the stage
     'instead, everything moves sideways in proportion to its distance.
     STATIC s AS SINGLE, mx3 AS SINGLE, my3 AS SINGLE
@@ -3117,6 +3283,74 @@ SUB tri3D (u1 AS SINGLE, v1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE, u3 AS SINGLE,
     _DEST 0
     _MAPTRIANGLE (u1, v1)-(u2, v2)-(u3, v3), tex TO(x1 * s + z1 * mx3, y1 * s - z1 * my3, z1)-(x2 * s + z2 * mx3, y2 * s - z2 * my3, z2)-(x3 * s + z3 * mx3, y3 * s - z3 * my3, z3), , _SMOOTH
     _DEST prevDest
+$END IF
+END SUB
+
+SUB reset3D
+    'In the browser, forgets what a previous run may have left behind
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    window.tutorial3D = null;
+$END IF
+$END IF
+END SUB
+
+SUB showStage
+    'Puts the stage on the window, with the 3D scene underneath
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = window.tutorial3D, c = QB.getImage(0).getContext("2d");
+    if (g && g.used) { g.flush(); g.used = false; c.drawImage(g.canvas, 0, stageTop); }
+    c.drawImage(QB.getImage(stage), 0, stageTop);
+$END IF
+$ELSE
+    'replaces what was there, transparency included, so the 3D scene underneath shows through
+    _DONTBLEND 0: _DONTBLEND stage
+    _PUTIMAGE (0, stageTop), stage, 0
+    _BLEND 0: _BLEND stage
+$END IF
+END SUB
+
+SUB showFlatLayer (opacity AS SINGLE)
+    'Puts the 2D view over the 3D one
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var c = QB.getImage(stage).getContext("2d");
+    c.save();
+    c.globalAlpha = opacity;
+    c.drawImage(QB.getImage(flatLayer), 0, 0);
+    c.restore();
+$END IF
+$ELSE
+    _SETALPHA opacity * 255, , flatLayer
+    _DONTBLEND stage: _DONTBLEND flatLayer
+    _PUTIMAGE (0, 0), flatLayer, stage
+    _BLEND stage: _BLEND flatLayer
+$END IF
+END SUB
+
+SUB nextFrame
+    'Waits for the time to draw again
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    // Browser timers drift against the screen, so follow its refresh instead, whatever its rate.
+    var c = window.tutorialClock = window.tutorialClock || { last: 0, owed: 0, rested: 0 };
+    if (performance.now() - c.rested > 400) {
+        // QBJS pauses by itself, possibly halfway through a drawing, after 1 second without _LIMIT
+        await QB.sub__Limit(1000);
+        c.rested = performance.now();
+    }
+    do {
+        var now = await new Promise(function(done) { requestAnimationFrame(done); });
+        if (QB.halted()) return;
+        c.owed += (now - c.last) * 60 / 1000;
+        c.last = now;
+    } while (c.owed < .6);
+    c.owed = Math.min(c.owed - 1, .4); // when too slow, don't try to catch up
+$END IF
+$ELSE
+    _LIMIT 60
+$END IF
 END SUB
 
 SUB lookAt (x AS SINGLE, y AS SINGLE, z AS SINGLE, yaw AS SINGLE, pitch AS SINGLE, distance AS SINGLE, sideways AS SINGLE)
@@ -3436,6 +3670,13 @@ END FUNCTION
 
 SUB CircleFill (CX AS LONG, CY AS LONG, R AS LONG, C AS _UNSIGNED LONG)
     'This sub from here: http://www.qb64.net/forum/index.php?topic=1848.msg17254#msg17254
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var g = QB.getImage(QB.func__Dest()).getContext("2d");
+    g.fillStyle = QB.colorToRGB(C).rgba();
+    g.beginPath(); g.arc(CX + .5, CY + .5, Math.abs(R) + .5, 0, 2 * Math.PI); g.fill();
+$END IF
+$ELSE
     DIM Radius AS LONG
     DIM RadiusError AS LONG
     DIM X AS LONG
@@ -3474,7 +3715,7 @@ SUB CircleFill (CX AS LONG, CY AS LONG, R AS LONG, C AS _UNSIGNED LONG)
         LINE (CX - X, CY + Y)-(CX + X, CY + Y), C, BF
 
     WEND
-
+$END IF
 END SUB
 
 SUB addZone (zone AS LONG)
@@ -4029,7 +4270,10 @@ SUB makeBlockTextures
     'the sky of each palette, in 8 levels of opacity to blend one into the next
     t = _NEWIMAGE(totalPalettes * 32, 64, 32)
     _DEST t
-    _DONTBLEND
+    $IF WEB THEN
+    $ELSE
+        _DONTBLEND
+    $END IF
     FOR z = 1 TO totalPalettes
         FOR odd = 0 TO 7
             FOR v = 0 TO 63
@@ -4048,7 +4292,10 @@ SUB makeSprites
     prevDest = _DEST
     t = _NEWIMAGE(spriteSize * spriteCount, spriteSize, 32)
     _DEST t
-    _DONTBLEND
+    $IF WEB THEN
+    $ELSE
+        _DONTBLEND
+    $END IF
     makeSprite 0, _RGB32(255, 250, 225), .8, 0 'ball
     makeSprite 1, _RGB32(238, 200, 94), 0, 0 'glow
     FOR i = 0 TO 7
@@ -4066,7 +4313,10 @@ SUB makeSprites
         makeLine i, sparkColor(i)
     NEXT
     spriteTexture = _COPYIMAGE(t, 33)
-    _BLEND t
+    $IF WEB THEN
+    $ELSE
+        _BLEND t
+    $END IF
     spriteSheet = t
     _DEST prevDest
 END SUB
@@ -4166,4 +4416,481 @@ SUB line3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE
     u = (index + .5) * spriteSize
     tri3D u, 1, u, 62, u, 62, spriteTexture, ax - nx, ay - ny, az, ax + nx, ay + ny, az, bx + nx, by + ny, bz
     tri3D u, 1, u, 62, u, 1, spriteTexture, ax - nx, ay - ny, az, bx + nx, by + ny, bz, bx - nx, by - ny, bz
+END SUB
+
+SUB defineGameLines
+    'The lines of pendulum.bas that the lessons show. Written by the option -excerpts.
+    srcAt 16
+    src "TYPE newVector"
+    src "    x AS SINGLE"
+    src "    y AS SINGLE"
+    src "    z AS SINGLE 'only used by the 3D view; physics is 2D"
+    src "END TYPE"
+    srcAt 60
+    src "'Swing and flight, in pixels per frame. These set the whole feel of the game."
+    src "CONST gravity = .15"
+    src "CONST cruiseSpeed = 8.2 'the pace the ball always tends to go back to"
+    src "CONST climbForce = .1 'extra push while swinging up, so climbs don't eat all the speed..."
+    src "CONST climbMaxSpeed = 11 '...up to this speed"
+    src "CONST idleAngle = .4 'how wide the ball swings before the game starts"
+    src "CONST throwAngle = .56 'how far ahead the string is thrown, in radians from vertical"
+    srcAt 97
+    src "CONST cam3D.yaw = -.55, cam3D.pitch = .15"
+    src "CONST cam3D.ballX = -270, cam3D.ballZ = -900"
+    src "CONST pillarFront = 50, pillarBack = -50, distantBack = -2700"
+    srcAt 228
+    src "palettes:"
+    src "DATA 10,50,110,18,20,95,45,105,215,78,122,186,40,60,130"
+    src "DATA 6,66,66,4,44,48,25,165,140,78,152,138,22,88,100"
+    src "DATA 105,38,92,76,20,80,220,72,128,186,128,162,130,80,135"
+    src "DATA 155,68,20,130,44,4,255,145,15,214,150,78,150,90,50"
+    src "DATA 150,60,66,110,16,54,250,98,76,208,104,88,120,55,60"
+    src "DATA 66,82,40,42,60,30,190,215,70,196,200,130,100,116,66"
+    srcAt 264
+    src "    FOR stepNumber = 1 TO frameSteps"
+    srcAt 268
+    src "            waitForRelease = false"
+    src "            IF state = SWINGING OR state = STRETCHING THEN state = FALLING"
+    srcAt 418
+    src "SUB doPhysics"
+    srcAt 421
+    src "        'A real pendulum: the string has a fixed length and only gravity changes the speed,"
+    src "        'so the ball never climbs higher than its speed allows and then swings back."
+    src "        ball.spin = ball.spin - gravity / ball.arm * SIN(ball.angle)"
+    srcAt 425
+    src "        'Some help on the way down, to get back to the usual pace..."
+    src "        v = ball.spin * ball.arm"
+    src "        IF state = IDLE THEN v = 0 'no help needed, just swing back and forth"
+    src "        IF ball.angle < 0 AND v > 0 AND v < cruiseSpeed * 1.1 THEN ball.spin = ball.spin + (cruiseSpeed * 1.1 - v) * .04 / ball.arm"
+    src ""
+    src "        '...and a push on the way up, so the ball is released with some strength"
+    src "        IF ball.angle >= 0 AND ball.angle < .6 AND v > 0 AND v < climbMaxSpeed THEN ball.spin = ball.spin + climbForce / ball.arm"
+    src ""
+    src "        'Holding on for too long wastes the climb: the ball slows down and swings back"
+    src "        IF ball.angle > .6 AND v > 0 THEN ball.spin = ball.spin * .95"
+    srcAt 436
+    src "        ball.angle = ball.angle + ball.spin"
+    src "        ball.x = ball.origin.x + ball.arm * SIN(ball.angle)"
+    src "        ball.y = ball.origin.y + ball.arm * COS(ball.angle)"
+    src "        ball.x.velocity = ball.arm * COS(ball.angle) * ball.spin"
+    src "        ball.y.velocity = -ball.arm * SIN(ball.angle) * ball.spin"
+    srcAt 442
+    src "        ball.y.velocity = ball.y.velocity + gravity"
+    src "        ball.x.velocity = ball.x.velocity + (cruiseSpeed - ball.x.velocity) * .01"
+    src "        ball.x = ball.x + ball.x.velocity"
+    src "        ball.y = ball.y + ball.y.velocity"
+    srcAt 449
+    src "        stretchLevel = stretchLevel + 20"
+    src "        stretchingString.x = lerp(ball.x, ball.origin.x, stretchLevel / 100)"
+    src "        stretchingString.y = lerp(ball.y, ball.origin.y, stretchLevel / 100)"
+    src "        IF stretchLevel >= 100 THEN"
+    src "            IF whooshSound > 0 THEN _SNDPLAYCOPY whooshSound"
+    src "            state = SWINGING"
+    src "            ball.arm = dist(ball.x, ball.y, ball.origin.x, ball.origin.y)"
+    src "            ball.angle = _ATAN2(ball.x - ball.origin.x, ball.y - ball.origin.y)"
+    src "            'only the part of the speed that goes around the tether point remains"
+    src "            ball.spin = (ball.x.velocity * COS(ball.angle) - ball.y.velocity * SIN(ball.angle)) / ball.arm"
+    srcAt 463
+    src "SUB throwString"
+    srcAt 468
+    src "    x = ball.x"
+    src "    DO"
+    src "        x = x + 5"
+    src "        y = ball.y - (x - ball.x) / TAN(throwAngle)"
+    src "    LOOP UNTIL y <= ceilY(columnAt(x)) OR x > ball.x + 2000"
+    src "    ball.origin.x = x"
+    src "    ball.origin.y = ceilY(columnAt(x))"
+    srcAt 495
+    src "SUB updateWorld"
+    src "    DIM zone AS LONG"
+    src "    IF ball.x > farthest THEN farthest = ball.x"
+    src "    zone = colZone(columnAt(ball.x))"
+    srcAt 512
+    src "    IF columnAt(ball.x) + 80 > totalColumns THEN addZone colZone(totalColumns) + 1"
+    src "    score = ringPoints + INT((farthest - runStart) / 60) / 10"
+    srcAt 532
+    src "SUB doCamera"
+    src "    DIM target AS SINGLE"
+    src "    IF state = IDLE THEN"
+    src "        'stand still while the ball swings..."
+    src "        cameraOffset.x = ball.origin.x - ball.x"
+    src "        cameraOffset.y = ball.origin.y + ball.arm - ball.y"
+    src "    ELSE"
+    src "        '...then catch up with it"
+    src "        cameraOffset.x = cameraOffset.x * .95"
+    src "        cameraOffset.y = cameraOffset.y * .95"
+    src "    END IF"
+    src "    camera = _WIDTH / 3 - ball.x - cameraOffset.x"
+    src "    target = _HEIGHT / 2 - ball.y - cameraOffset.y"
+    src "    IF state = HALTED THEN cameraY = cameraY + (target - cameraY) * .1 ELSE cameraY = target"
+    src "END SUB"
+    srcAt 600
+    src "SUB addZone (zone AS LONG)"
+    srcAt 606
+    src "    setRand zone * 37"
+    src "    gap = 660 - zone * 12"
+    src "    IF gap < 560 THEN gap = 560"
+    srcAt 630
+    src "            slope = slope * .95 + (getRND - .47) * 14"
+    src "        END IF"
+    src "        IF slope < -12 THEN slope = -12 'up"
+    src "        IF slope > 26 THEN slope = 26 'down"
+    src ""
+    src "        totalColumns = totalColumns + 1"
+    src "        c = totalColumns"
+    src "        uneven = 150"
+    src "        IF c <= 8 THEN slope = 0: uneven = 40 'an easy start"
+    src "        midLine = midLine + slope"
+    src "        ceilY(c) = midLine - gap / 2 + (getRND - .47) * uneven"
+    src "        floorY(c) = midLine + gap / 2 + (getRND - .47) * uneven"
+    src "        colZone(c) = zone"
+    srcAt 722
+    src "SUB updateRings"
+    srcAt 729
+    src "                    ring(i).angle = .32 * SIN(ringClock * .04 + ring(i).phase)"
+    src "                    ring(i).x = ring(i).anchorX + ring(i).arm * SIN(ring(i).angle)"
+    src "                    ring(i).y = ring(i).anchorY + ring(i).arm * COS(ring(i).angle)"
+    srcAt 736
+    src "            IF ring(i).hit = 0 AND ball.x >= ring(i).x AND state <> HALTED THEN"
+    src "                d = ABS(ball.y - ring(i).y)"
+    src "                reach = ringRadius + ball.radius / 2"
+    src "                IF ring(i).kind = TALLRINGS THEN reach = reach + tallRing"
+    src "                IF ABS(ball.y - ring(i).y - ring(i).center) < centerRadius + ball.radius / 2 THEN"
+    src "                    ring(i).hit = 1"
+    src "                    IF combo < maxCombo - 1 THEN combo = combo + 1"
+    src "                    ringPoints = ringPoints + combo + 1"
+    srcAt 752
+    src "                    burst ring(i).x, ring(i).y + ring(i).center, 50, 105, 216, 94, 6"
+    src "                    IF glassSound > 0 THEN _SNDPLAYCOPY glassSound"
+    src "                ELSEIF d < reach THEN"
+    src "                    ring(i).hit = 2"
+    src "                    combo = 0"
+    src "                    ringPoints = ringPoints + 1"
+    srcAt 762
+    src "                    ring(i).hit = 3"
+    src "                    combo = 0"
+    srcAt 789
+    src "FUNCTION sx& (x AS SINGLE)"
+    src "    '2D view: world to screen, zoomed around the ball"
+    src "    sx& = (x + camera - _WIDTH(gameScreen) / 3) * zoom2D + _WIDTH(gameScreen) / 3"
+    src "END FUNCTION"
+    srcAt 794
+    src "FUNCTION sy& (y AS SINGLE)"
+    src "    sy& = (y + cameraY - _HEIGHT(gameScreen) / 2) * zoom2D + _HEIGHT(gameScreen) / 2"
+    src "END FUNCTION"
+    srcAt 798
+    src "SUB drawBlocks"
+    srcAt 815
+    src "        x1 = sx((c - 1) * blockSize): x2 = sx(c * blockSize) - 1"
+    src "        y1 = sy(ceilY(column)): y2 = sy(floorY(column))"
+    src "        LINE (x1, 0)-(x2, y1), shade(front, .8), BF"
+    src "        LINE (x1, y1 - 5)-(x2, y1), edges, BF"
+    src "        LINE (x1, y2)-(x2, _HEIGHT), front, BF"
+    src "        LINE (x1, y2)-(x2, y2 + 7), edges, BF"
+    srcAt 830
+    src "SUB drawRing2D (i AS LONG)"
+    srcAt 834
+    src "    tiltX = SIN(ring(i).angle)"
+    src "    tiltY = COS(ring(i).angle)"
+    srcAt 837
+    src "    FOR a = 0 TO _PI(2) STEP .06"
+    src "        u = ringRadius * COS(a)"
+    src "        IF ring(i).kind = TALLRINGS THEN u = u + SGN(u) * tallRing"
+    src "        w = ringRadius * .4 * SIN(a)"
+    src "        CircleFill sx(ring(i).x + u * tiltX + w * tiltY), sy(ring(i).y + u * tiltY - w * tiltX), 2, _RGB32(255, 255, 255)"
+    srcAt 860
+    src "FUNCTION addParticle (x AS SINGLE, y AS SINGLE, kind AS INTEGER, parent AS LONG)"
+    srcAt 864
+    src "    IF totalFree > 0 THEN"
+    src "        newParticle = freeParticle(totalFree)"
+    src "        totalFree = totalFree - 1"
+    src "    ELSE"
+    src "        'with no free slots, the ones in use are exactly the first totalLive"
+    src "        newParticle = totalLive + 1"
+    srcAt 895
+    src "        CASE FIRE"
+    src "            particle(newParticle).vel.y = SIN(a)"
+    src "            particle(newParticle).vel.x = COS(a)"
+    src "            particle(newParticle).pos.z = (RND - .5) * ball.radius"
+    src "            particle(newParticle).vel.z = (RND - .5) * 2"
+    srcAt 915
+    src "SUB emitFire"
+    srcAt 928
+    src "    total = 14 + combo * 2"
+    src "    FOR i = 1 TO total"
+    src "        f = (i - RND) / total"
+    src "        a = RND * _PI(2)"
+    src "        d = RND * ball.radius * .7"
+    src "        n = addParticle(ball.x - dx * f + COS(a) * d, ball.y - dy * f + SIN(a) * d, FIRE, 0)"
+    src "        'flames are dragged along by the ball for a bit"
+    src "        particle(n).vel.x = particle(n).vel.x * .8 + dx * .3"
+    src "        particle(n).vel.y = particle(n).vel.y * .8 + dy * .3"
+    srcAt 949
+    src "SUB doParticles"
+    srcAt 955
+    src "        particle(i).generation = particle(i).generation + 1"
+    src ""
+    src "        particle(i).vel.y = particle(i).vel.y + particle(i).acc.y"
+    src "        particle(i).pos.y = particle(i).pos.y + particle(i).vel.y"
+    src ""
+    src "        particle(i).vel.x = particle(i).vel.x + particle(i).acc.x"
+    src "        particle(i).pos.x = particle(i).pos.x + particle(i).vel.x"
+    srcAt 977
+    src "            CASE FIRE"
+    src "                'air drag and turbulence"
+    src "                particle(i).vel.x = particle(i).vel.x * .92 + (RND - .5) * .5"
+    src "                particle(i).vel.y = particle(i).vel.y * .92 + (RND - .5) * .5"
+    srcAt 995
+    src "        'close the gaps left by the ones that are gone"
+    src "        IF alive THEN"
+    src "            kept = kept + 1"
+    src "            liveParticle(kept) = i"
+    src "        ELSE"
+    src "            totalFree = totalFree + 1"
+    src "            freeParticle(totalFree) = i"
+    src "        END IF"
+    src "    NEXT"
+    src "    totalLive = kept"
+    srcAt 1015
+    src "FUNCTION flameColor~& (s AS LONG)"
+    srcAt 1017
+    src "    DIM f AS SINGLE"
+    src "    f = s / (flameSteps - 1)"
+    src "    IF f < .2 THEN"
+    src "        flameColor~& = _RGBA32(255, lerp(246, 214, f / .2), lerp(205, 90, f / .2), 210)"
+    src "    ELSEIF f < .5 THEN"
+    src "        flameColor~& = _RGBA32(255, lerp(214, 125, (f - .2) / .3), lerp(90, 20, (f - .2) / .3), 200)"
+    src "    ELSE"
+    src "        flameColor~& = _RGBA32(lerp(255, 175, (f - .5) / .5), lerp(125, 20, (f - .5) / .5), lerp(20, 8, (f - .5) / .5), lerp(200, 45, (f - .5) / .5))"
+    src "    END IF"
+    srcAt 1222
+    src "FUNCTION lerp! (start!, stp!, amt!)"
+    src "    lerp! = amt! * (stp! - start!) + start!"
+    srcAt 1513
+    src "FUNCTION columnAt& (x AS SINGLE)"
+    src "    DIM c AS LONG"
+    src "    c = INT(x / blockSize) + 1"
+    src "    IF c < 1 THEN c = 1"
+    src "    IF c > totalColumns THEN c = totalColumns"
+    src "    columnAt& = c"
+    src "END FUNCTION"
+    srcAt 1521
+    src "SUB checkBlocks"
+    src "    'The ball touches a column if any part of it is past that column's ceiling or floor."
+    src "    'Slightly forgiving: near misses should feel like near misses."
+    src "    DIM c AS LONG, r AS SINGLE"
+    src "    r = ball.radius * .85"
+    src "    ballHit = false"
+    src "    FOR c = columnAt(ball.x - r) TO columnAt(ball.x + r)"
+    src "        IF ball.y - r < ceilY(c) OR ball.y + r > floorY(c) THEN ballHit = true"
+    src "    NEXT"
+    src "END SUB"
+    srcAt 1541
+    src "SUB drawScene"
+    srcAt 1544
+    src "    IF view3D THEN"
+    src "        viewBlend = viewBlend + frameSteps / viewSteps"
+    src "        IF viewBlend > 1 THEN viewBlend = 1"
+    src "    ELSE"
+    src "        viewBlend = viewBlend - frameSteps / viewSteps"
+    src "        IF viewBlend < 0 THEN viewBlend = 0"
+    src "    END IF"
+    srcAt 1556
+    src "        CLS , _RGBA32(0, 0, 0, 0)"
+    src "        draw3D"
+    src "        'By the end of the way to 2D everything is in the same place in both views, so one can fade into the other"
+    src "        opacity = 1 - cam3D.depth / flatFade"
+    src "        IF opacity > 0 THEN"
+    src "            _DEST flatLayer"
+    src "            drawFlat"
+    src "            _DEST gameScreen"
+    src "            showFlatLayer opacity"
+    src "        END IF"
+    srcAt 1569
+    src "SUB drawFlat"
+    src "    drawBlocks"
+    src "    drawBall2D"
+    src "    drawParticles2D"
+    src "END SUB"
+    srcAt 1595
+    src "SUB makeBlockTextures"
+    srcAt 1608
+    src "                SELECT CASE surface"
+    src "                    CASE 0: c = pal(z, odd) 'floor fronts"
+    src "                    CASE 1: c = shade(pal(z, odd), .72) 'ceiling fronts"
+    src "                    CASE 2: c = shade(pal(z, EDGE), 1 - odd * .12) 'tops"
+    src "                    CASE 3: c = shade(pal(z, EDGE), .82) 'sides"
+    src "                    CASE 4: c = shade(pal(z, DISTANT), 1 - odd * .18) 'distant floor"
+    src "                END SELECT"
+    src "                FOR v = 0 TO 31"
+    src "                    f = v / 31"
+    srcAt 1643
+    src "SUB makeSprites"
+    srcAt 1649
+    src "    makeSprite 0, _RGB32(255, 250, 225), .8, 0 'ball"
+    src "    makeSprite 1, _RGB32(238, 200, 94), 0, 0 'glow"
+    src "    FOR i = 0 TO 7"
+    src "        makeSprite 6 + i, _RGBA32(33, 17, 39, 100 - i * 12), .5, 0 'fading smoke"
+    src "    NEXT"
+    srcAt 1656
+    src "    makeLine WHITELINE, _RGB32(225, 240, 255)"
+    src "    makeLine GREENLINE, _RGB32(90, 230, 110)"
+    src "    makeLine STRINGLINE, _RGB32(255, 220, 140)"
+    src "    FOR i = 0 TO flameSteps - 1"
+    src "        makeSprite FLAME + i, flameColor(i), .15, 0"
+    src "    NEXT"
+    src "    FOR i = HOTSPARK TO COLDSPARK"
+    src "        makeLine i, sparkColor(i)"
+    srcAt 1703
+    src "SUB toView (x AS SINGLE, y AS SINGLE, z AS SINGLE)"
+    src "    'The result goes in the shared variable eye, as QBJS can't return values through parameters"
+    src "    DIM dx AS SINGLE, dy AS SINGLE, dz AS SINGLE, away AS SINGLE"
+    src "    dx = x - cam3D.x"
+    src "    dy = cam3D.y - y"
+    src "    dz = z * cam3D.depth - cam3D.z"
+    src "    eye.x = dx * cam3D.cos - dz * cam3D.sin"
+    src "    away = dx * cam3D.sin + dz * cam3D.cos"
+    src "    eye.y = dy * cam3D.pitchCos - away * cam3D.pitchSin"
+    src "    eye.z = dy * cam3D.pitchSin + away * cam3D.pitchCos"
+    src "END SUB"
+    srcAt 1715
+    src "FUNCTION fogRow! (surface AS LONG, z AS SINGLE, vz AS SINGLE, extra AS SINGLE)"
+    src "    'Row of the texture where this surface has faded enough into the sky"
+    src "    DIM f AS SINGLE"
+    src "    f = (-vz - 1500) / 4500"
+    src "    IF f < 0 THEN f = 0"
+    src "    IF surface = 4 THEN f = f + .12 - (z - pillarBack) / 2400"
+    src "    f = f + extra"
+    src "    IF f > 1 THEN f = 1"
+    src "    fogRow! = surface * 32 + 1 + f * 29"
+    src "END FUNCTION"
+    srcAt 1726
+    src "SUB quad3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE, x4 AS SINGLE, y4 AS SINGLE, z4 AS SINGLE, u AS SINGLE, surface AS LONG, extra AS SINGLE)"
+    srcAt 1731
+    src "    toView x1, y1, z1: ax = eye.x: ay = eye.y: az = eye.z"
+    src "    toView x2, y2, z2: bx = eye.x: by = eye.y: bz = eye.z"
+    src "    toView x3, y3, z3: cx = eye.x: cy = eye.y: cz = eye.z"
+    src "    toView x4, y4, z4: dx = eye.x: dy = eye.y: dz = eye.z"
+    src "    IF az > -5 OR bz > -5 OR cz > -5 OR dz > -5 THEN EXIT SUB"
+    src "    va = fogRow(surface, z1, az, 0)"
+    src "    vb = fogRow(surface, z2, bz, 0)"
+    src "    vc = fogRow(surface, z3, cz, extra * cam3D.depth)"
+    src "    vd = fogRow(surface, z4, dz, extra * cam3D.depth)"
+    src "    tri3D u, va, u, vb, u, vc, blockTexture, ax, ay, az, bx, by, bz, cx, cy, cz"
+    src "    tri3D u, va, u, vc, u, vd, blockTexture, ax, ay, az, cx, cy, cz, dx, dy, dz"
+    srcAt 1744
+    src "SUB column3D (c AS LONG)"
+    srcAt 1750
+    src "    x1 = (c - 1) * blockSize"
+    src "    x2 = x1 + blockSize"
+    src "    IF x1 > cam3D.x THEN side = x1 ELSE side = x2 'only one of the sides can face the camera"
+    src "    u = (paletteOf(colZone(column)) - 1) * 8 + (c AND 1) * 4 + 1.5"
+    src "    top = ceilY(column)"
+    src "    bottom = floorY(column)"
+    src ""
+    src "    quad3D x1, top, pillarFront, x2, top, pillarFront, x2, top - 1500, pillarFront, x1, top - 1500, pillarFront, u, 1, 0"
+    src "    quad3D x1, top, pillarFront, x2, top, pillarFront, x2, top, pillarBack, x1, top, pillarBack, u, 2, 0"
+    src "    quad3D side, top, pillarFront, side, top, pillarBack, side, top - 400, pillarBack, side, top - 400, pillarFront, u, 3, 0"
+    src ""
+    src "    quad3D x1, bottom, pillarFront, x2, bottom, pillarFront, x2, bottom + 1500, pillarFront, x1, bottom + 1500, pillarFront, u, 0, .6"
+    src "    quad3D x1, bottom, pillarFront, x2, bottom, pillarFront, x2, bottom, pillarBack, x1, bottom, pillarBack, u, 2, 0"
+    src "    quad3D side, bottom, pillarFront, side, bottom, pillarBack, side, bottom + 400, pillarBack, side, bottom + 400, pillarFront, u, 3, 0"
+    src ""
+    src "    'the floor goes on into the distance, a bit lower"
+    src "    quad3D x1, bottom + 40, pillarBack, x2, bottom + 40, pillarBack, x2, bottom + 40, distantBack, x1, bottom + 40, distantBack, u, 4, 0"
+    src "    quad3D side, bottom + 40, pillarBack, side, bottom + 240, pillarBack, side, bottom + 240, distantBack, side, bottom + 40, distantBack, u, 4, .1"
+    srcAt 1770
+    src "SUB sprite3D (x AS SINGLE, y AS SINGLE, z AS SINGLE, r AS SINGLE, index AS LONG)"
+    srcAt 1772
+    src "    toView x, y, z: vx = eye.x: vy = eye.y: vz = eye.z"
+    src "    IF vz > -5 OR ABS(vx) > -vz + r THEN EXIT SUB"
+    src "    u1 = index * spriteSize + 1: u2 = u1 + spriteSize - 3: v2 = spriteSize - 2"
+    src "    tri3D u1, 1, u2, 1, u2, v2, spriteTexture, vx - r, vy + r, vz, vx + r, vy + r, vz, vx + r, vy - r, vz"
+    src "    tri3D u1, 1, u2, v2, u1, v2, spriteTexture, vx - r, vy + r, vz, vx + r, vy - r, vz, vx - r, vy - r, vz"
+    srcAt 1779
+    src "SUB line3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, thickness AS SINGLE, index AS LONG)"
+    srcAt 1784
+    src "    l = dist(ax, ay, bx, by)"
+    src "    IF l < .1 OR az > -5 OR bz > -5 THEN EXIT SUB"
+    src "    nx = -(by - ay) / l * thickness / 2"
+    src "    ny = (bx - ax) / l * thickness / 2"
+    src "    u = (index + .5) * spriteSize"
+    src "    tri3D u, 1, u, 62, u, 62, spriteTexture, ax - nx, ay - ny, az, ax + nx, ay + ny, az, bx + nx, by + ny, bz"
+    src "    tri3D u, 1, u, 62, u, 1, spriteTexture, ax - nx, ay - ny, az, bx + nx, by + ny, bz, bx - nx, by - ny, bz"
+    srcAt 1793
+    src "SUB circle3D (i AS LONG, radius AS SINGLE, stretch AS SINGLE, offset AS SINGLE, thickness AS SINGLE, index AS LONG, nearSide AS _BYTE)"
+    srcAt 1799
+    src "    FOR n = 0 TO segments"
+    src "        u = radius * COS((n + .5) * _PI(2) / segments)"
+    src "        z = radius * SIN((n + .5) * _PI(2) / segments)"
+    src "        u = u + SGN(u) * stretch + offset"
+    src "        w = z * .4 * (1 - cam3D.depth) 'in 2D, rings are seen slightly from the side"
+    src "        x2 = ring(i).x + u * SIN(ring(i).angle) + w * COS(ring(i).angle)"
+    src "        y2 = ring(i).y + u * COS(ring(i).angle) - w * SIN(ring(i).angle)"
+    src "        isNear = FALSE"
+    src "        IF z + z1 > 0 THEN isNear = TRUE"
+    src "        IF n > 0 AND isNear = nearSide THEN line3D x1, y1, z1, x2, y2, z, thickness, index"
+    src "        x1 = x2: y1 = y2: z1 = z"
+    src "    NEXT"
+    srcAt 1832
+    src "SUB drawSky3D (zone AS LONG, opacity AS LONG)"
+    src "    DIM u AS SINGLE"
+    src "    u = (paletteOf(zone) - 1) * 32 + opacity * 4 + 1.5"
+    src "    tri3D u, 1, u, 1, u, 62, skyTexture, -9000, 5500, -9000, 9000, 5500, -9000, 9000, -5500, -9000"
+    src "    tri3D u, 1, u, 62, u, 62, skyTexture, -9000, 5500, -9000, 9000, -5500, -9000, -9000, -5500, -9000"
+    src "END SUB"
+    srcAt 1839
+    src "SUB draw3D"
+    srcAt 1845
+    src "    cam3D.depth = viewBlend * viewBlend * (3 - 2 * viewBlend)"
+    src "    ballX = lerp(-_WIDTH(gameScreen) / 6 / zoom2D, cam3D.ballX, cam3D.depth)"
+    src "    'the field of view is 90 degrees, scaled by the proportions of the screen"
+    src "    focus = _HEIGHT(gameScreen) / 2 / TAN(_PI / 4 * _HEIGHT(gameScreen) / _WIDTH(gameScreen))"
+    src "    ballZ = lerp(-focus / zoom2D, cam3D.ballZ, cam3D.depth)"
+    src "    cam3D.sin = SIN(cam3D.yaw * cam3D.depth)"
+    src "    cam3D.cos = COS(cam3D.yaw * cam3D.depth)"
+    src "    cam3D.pitchSin = SIN(cam3D.pitch * cam3D.depth)"
+    src "    cam3D.pitchCos = COS(cam3D.pitch * cam3D.depth)"
+    srcAt 1861
+    src "    'The depth buffer can't be cleared while locked (as the previous frame left it), and"
+    src "    'QB64-PE only switches modes when something is drawn, hence the invisible triangle."
+    src "    depth3D DEPTHON"
+    src "    tri3D 1, 1, 1, 1, 1, 1, skyTexture, 0, 0, -9000, 0, 0, -9000, 0, 0, -9000"
+    src "    depth3D DEPTHCLEAR"
+    srcAt 1867
+    src "    drawSky3D previousZone, 7"
+    src "    drawSky3D level, INT(skyBlend * 7)"
+    src "    depth3D DEPTHON"
+    src ""
+    src "    first = INT(ball.x / blockSize) + 1"
+    src "    FOR c = first - 16 TO first + 46"
+    src "        column3D c"
+    src "    NEXT"
+    src ""
+    src "    'glowing things are hidden by blocks but not by each other"
+    srcAt 1894
+    src "    drawRings3D false"
+    srcAt 1912
+    src "    'flames are drawn from cold to hot, so the trail glows from the inside"
+    src "    FOR pass = 2 TO 0 STEP -1"
+    src "        FOR n = 1 TO totalLive"
+    src "            i = liveParticle(n)"
+    src "            IF particle(i).kind = FIRE THEN"
+    src "                c = flameStep(i)"
+    src "                IF c \ 4 = pass THEN sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, particleSize(i), FLAME + c"
+    srcAt 1937
+    src "    IF showBall THEN sprite3D ball.x, ball.y, 0, ball.radius * 1.25, 0"
+    src "    drawRings3D true"
+    srcAt 1944
+    src "SUB tri3D (u1 AS SINGLE, v1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE, u3 AS SINGLE, v3 AS SINGLE, tex AS LONG, x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE)"
+    srcAt 1989
+    src "    _MAPTRIANGLE (u1, v1)-(u2, v2)-(u3, v3), tex TO(x1, y1, z1)-(x2, y2, z2)-(x3, y3, z3), , _SMOOTH"
+    srcAt 1993
+    src "SUB depth3D (mode AS LONG)"
+    srcAt 2004
+    src "    SELECT CASE mode"
+    src "        CASE 0: _DEPTHBUFFER LOCK"
+    src "        CASE 1: _DEPTHBUFFER ON"
+    src "        CASE 2: _DEPTHBUFFER _CLEAR"
+    src "    END SELECT"
 END SUB
