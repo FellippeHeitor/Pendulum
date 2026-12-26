@@ -169,12 +169,7 @@ DATA 155,68,20,130,44,4,255,145,15,214,150,78,150,90,50
 DATA 150,60,66,110,16,54,250,98,76,208,104,88,120,55,60
 DATA 66,82,40,42,60,30,190,215,70,196,200,130,100,116,66
 
-'the same random numbers as in the game, for the same world
-DIM SHARED rndTable(1 TO 10000) AS SINGLE, rndIndex AS LONG, perlin(4096) AS SINGLE
-RANDOMIZE 37
-FOR i = 1 TO 10000
-    rndTable(i) = noise(i, 0, 0)
-NEXT
+DIM SHARED worldRandom AS DOUBLE 'the last random number used to build the world; see getRND
 RANDOMIZE TIMER
 
 SCREEN _NEWIMAGE(winW, winH, 32)
@@ -382,7 +377,7 @@ SUB defineSteps
 
     newStep "Make it rough", VWORLD, 3
     say "Now each ceiling and each floor moves up or down on its own, by a random amount. The hills stay, but the edges look like a row of blocks."
-    say "getRND reads from a list of random numbers that never changes, so zone 5 is different from zone 4, but it's the same zone 5 every time you play."
+    say "getRND calculates each random number from the previous one, and setRand makes every zone start from its own. So zone 5 is different from zone 4, but it's the same zone 5 every time you play."
     game "SUB addZone", "setRand", "setRand"
     game "SUB addZone", "ceilY(c) = midLine", "colZone(c) = zone"
     mark "ceilY(c) =": mark "floorY(c) ="
@@ -1748,9 +1743,9 @@ SUB showColumns (phase AS LONG)
     '1: the middle line, 2: the gap, 3: uneven, 4: the finished blocks and their arrays
     DIM c AS LONG, n AS LONG, x1 AS LONG, x2 AS LONG, i AS LONG, f AS SINGLE, y1 AS SINGLE, y2 AS SINGLE, y AS LONG
     DIM tall AS SINGLE, m AS SINGLE, previous AS SINGLE, start AS LONG
-    CONST hills = 23 'the lesson shows the 25 columns after this one, where zone 208 goes up and down
+    CONST hills = 76 'the lesson shows the 25 columns after this one, where zone 235 goes up and down
     CONST stretched = 6
-    IF visualT = 0 OR totalColumns = 0 THEN startWorld 208
+    IF visualT = 0 OR totalColumns = 0 THEN startWorld 235
     fixedView hills * blockSize + 1240, (midY(hills + 3) + midY(hills + 22)) / 2, .36
     IF phase = 4 THEN
         drawBlocks
@@ -1818,7 +1813,7 @@ END SUB
 SUB showHit (phase AS LONG)
     '1: which column, 2: is anything past its edges
     DIM c AS LONG, i AS LONG, r AS SINGLE, x1 AS LONG, x2 AS LONG, onStage AS _BYTE, col AS _UNSIGNED LONG
-    IF visualT = 0 OR totalColumns = 0 THEN startWorld 4: totalRings = 0
+    IF visualT = 0 OR totalColumns = 0 THEN startWorld 10: totalRings = 0
     fixedView 1450, midY(15), .82
     onStage = mx > 0 AND mx < stageW AND my > stageTop AND my < textTop
     IF onStage THEN
@@ -3075,14 +3070,25 @@ SUB newPopup (text$, points$)
 END SUB
 
 SUB setRand (seed AS LONG)
-    rndIndex = seed
-    IF seed > UBOUND(rndTable) OR seed < 1 THEN rndIndex = 1
+    'Each zone starts from its own number, far apart from the others, so no zone repeats part of another.
+    'This doesn't use RND because it must build the same world in QB64-PE and in the browser.
+    DIM skipped AS SINGLE
+    worldRandom = seed
+    skipped = getRND 'the first ones are too alike from one zone to the next
 END SUB
 
 FUNCTION getRND
-    rndIndex = rndIndex + 1
-    IF rndIndex > UBOUND(rndTable) THEN rndIndex = 1
-    getRND = rndTable(rndIndex)
+    'Four random numbers in one, each with half the weight of the previous: from 0 to .94, mostly close to .47
+    DIM i AS LONG, total AS SINGLE, weight AS SINGLE
+    weight = .5
+    FOR i = 1 TO 4
+        'the remainder of a division, as MOD would lose precision with numbers this big
+        worldRandom = worldRandom * 16807
+        worldRandom = worldRandom - INT(worldRandom / 2147483647) * 2147483647
+        total = total + worldRandom / 2147483647 * weight
+        weight = weight / 2
+    NEXT
+    getRND = total
 END FUNCTION
 
 SUB leave (x AS SINGLE, y AS SINGLE, kind AS INTEGER)
@@ -3738,7 +3744,7 @@ SUB addZone (zone AS LONG)
     DIM i AS LONG, c AS LONG, nextRing AS LONG, d AS SINGLE, previous AS SINGLE, steep AS SINGLE
     DIM slope AS SINGLE, gap AS SINGLE, uneven AS SINGLE, chance AS SINGLE
 
-    setRand zone * 37
+    setRand zone
     gap = 660 - zone * 12
     IF gap < 560 THEN gap = 560
     worldGap = gap
@@ -4137,88 +4143,6 @@ SUB drawParticles2D
     NEXT
 END SUB
 
-FUNCTION noise! (x AS SINGLE, y AS SINGLE, z AS SINGLE)
-    STATIC p5NoiseSetup AS _BYTE
-    STATIC PERLIN_YWRAPB AS SINGLE, PERLIN_YWRAP AS SINGLE
-    STATIC PERLIN_ZWRAPB AS SINGLE, PERLIN_ZWRAP AS SINGLE
-    STATIC PERLIN_SIZE AS SINGLE, perlin_octaves AS SINGLE
-    STATIC perlin_amp_falloff AS SINGLE
-
-    IF NOT p5NoiseSetup THEN
-        p5NoiseSetup = TRUE
-
-        PERLIN_YWRAPB = 4
-        PERLIN_YWRAP = INT(1 * (2 ^ PERLIN_YWRAPB))
-        PERLIN_ZWRAPB = 8
-        PERLIN_ZWRAP = INT(1 * (2 ^ PERLIN_ZWRAPB))
-        PERLIN_SIZE = 4095
-
-        perlin_octaves = 4
-        perlin_amp_falloff = 0.5
-
-        DIM i AS SINGLE
-        FOR i = 0 TO PERLIN_SIZE + 1
-            perlin(i) = RND
-        NEXT
-    END IF
-
-    x = ABS(x)
-    y = ABS(y)
-    z = ABS(z)
-
-    DIM xi AS SINGLE, yi AS SINGLE, zi AS SINGLE
-    xi = INT(x)
-    yi = INT(y)
-    zi = INT(z)
-
-    DIM xf AS SINGLE, yf AS SINGLE, zf AS SINGLE
-    xf = x - xi
-    yf = y - yi
-    zf = z - zi
-
-    DIM r AS SINGLE, ampl AS SINGLE, o AS SINGLE
-    r = 0
-    ampl = .5
-
-    FOR o = 1 TO perlin_octaves
-        DIM of AS SINGLE, rxf AS SINGLE
-        DIM ryf AS SINGLE, n1 AS SINGLE, n2 AS SINGLE, n3 AS SINGLE
-        of = xi + INT(yi * (2 ^ PERLIN_YWRAPB)) + INT(zi * (2 ^ PERLIN_ZWRAPB))
-
-        rxf = 0.5 * (1.0 - COS(xf * _PI))
-        ryf = 0.5 * (1.0 - COS(yf * _PI))
-
-        n1 = perlin(of AND PERLIN_SIZE)
-        n1 = n1 + rxf * (perlin((of + 1) AND PERLIN_SIZE) - n1)
-        n2 = perlin((of + PERLIN_YWRAP) AND PERLIN_SIZE)
-        n2 = n2 + rxf * (perlin((of + PERLIN_YWRAP + 1) AND PERLIN_SIZE) - n2)
-        n1 = n1 + ryf * (n2 - n1)
-
-        of = of + PERLIN_ZWRAP
-        n2 = perlin(of AND PERLIN_SIZE)
-        n2 = n2 + rxf * (perlin((of + 1) AND PERLIN_SIZE) - n2)
-        n3 = perlin((of + PERLIN_YWRAP) AND PERLIN_SIZE)
-        n3 = n3 + rxf * (perlin((of + PERLIN_YWRAP + 1) AND PERLIN_SIZE) - n3)
-        n2 = n2 + ryf * (n3 - n2)
-
-        n1 = n1 + (0.5 * (1.0 - COS(zf * _PI))) * (n2 - n1)
-
-        r = r + n1 * ampl
-        ampl = ampl * perlin_amp_falloff
-        xi = INT(xi * (2 ^ 1))
-        xf = xf * 2
-        yi = INT(yi * (2 ^ 1))
-        yf = yf * 2
-        zi = INT(zi * (2 ^ 1))
-        zf = zf * 2
-
-        IF xf >= 1.0 THEN xi = xi + 1: xf = xf - 1
-        IF yf >= 1.0 THEN yi = yi + 1: yf = yf - 1
-        IF zf >= 1.0 THEN zi = zi + 1: zf = zf - 1
-    NEXT
-    noise! = r
-END FUNCTION
-
 FUNCTION lerp! (start!, stp!, amt!)
     lerp! = amt! * (stp! - start!) + start!
 END FUNCTION
@@ -4452,7 +4376,7 @@ SUB defineGameLines
     src "CONST cam3D.yaw = -.55, cam3D.pitch = .15"
     src "CONST cam3D.ballX = -270, cam3D.ballZ = -900"
     src "CONST pillarFront = 50, pillarBack = -50, distantBack = -2700"
-    srcAt 232
+    srcAt 224
     src "palettes:"
     src "DATA 10,50,110,18,20,95,45,105,215,78,122,186,40,60,130"
     src "DATA 6,66,66,4,44,48,25,165,140,78,152,138,22,88,100"
@@ -4460,18 +4384,18 @@ SUB defineGameLines
     src "DATA 155,68,20,130,44,4,255,145,15,214,150,78,150,90,50"
     src "DATA 150,60,66,110,16,54,250,98,76,208,104,88,120,55,60"
     src "DATA 66,82,40,42,60,30,190,215,70,196,200,130,100,116,66"
-    srcAt 268
+    srcAt 260
     src "    FOR stepNumber = 1 TO frameSteps"
-    srcAt 272
+    srcAt 264
     src "            waitForRelease = false"
     src "            IF state = SWINGING OR state = STRETCHING THEN state = FALLING"
-    srcAt 422
+    srcAt 414
     src "SUB doPhysics"
-    srcAt 430
+    srcAt 422
     src "        'A real pendulum: the string has a fixed length and only gravity changes the speed,"
     src "        'so the ball never climbs higher than its speed allows and then swings back."
     src "        ball.spin = ball.spin - gravity / ball.arm * SIN(ball.angle)"
-    srcAt 434
+    srcAt 426
     src "        'Some help on the way down, to get back to the usual pace..."
     src "        v = ball.spin * ball.arm"
     src "        IF state = IDLE THEN v = 0 'no help needed, just swing back and forth"
@@ -4482,18 +4406,18 @@ SUB defineGameLines
     src ""
     src "        'Holding on for too long wastes the climb: the ball slows down and swings back"
     src "        IF ball.angle > .6 AND v > 0 THEN ball.spin = ball.spin * .95"
-    srcAt 445
+    srcAt 437
     src "        ball.angle = ball.angle + ball.spin"
     src "        ball.x = ball.origin.x + ball.arm * SIN(ball.angle)"
     src "        ball.y = ball.origin.y + ball.arm * COS(ball.angle)"
     src "        ball.x.velocity = ball.arm * COS(ball.angle) * ball.spin"
     src "        ball.y.velocity = -ball.arm * SIN(ball.angle) * ball.spin"
-    srcAt 451
+    srcAt 443
     src "        ball.y.velocity = ball.y.velocity + gravity"
     src "        ball.x.velocity = ball.x.velocity + (cruiseSpeed - ball.x.velocity) * .01"
     src "        ball.x = ball.x + ball.x.velocity"
     src "        ball.y = ball.y + ball.y.velocity"
-    srcAt 458
+    srcAt 450
     src "        stretchLevel = stretchLevel + 20"
     src "        stretchingString.x = lerp(ball.x, ball.origin.x, stretchLevel / 100)"
     src "        stretchingString.y = lerp(ball.y, ball.origin.y, stretchLevel / 100)"
@@ -4504,9 +4428,9 @@ SUB defineGameLines
     src "            ball.angle = _ATAN2(ball.x - ball.origin.x, ball.y - ball.origin.y)"
     src "            'only the part of the speed that goes around the tether point remains"
     src "            ball.spin = (ball.x.velocity * COS(ball.angle) - ball.y.velocity * SIN(ball.angle)) / ball.arm"
-    srcAt 472
+    srcAt 464
     src "SUB throwString"
-    srcAt 477
+    srcAt 469
     src "    x = ball.x"
     src "    DO"
     src "        x = x + 5"
@@ -4514,15 +4438,15 @@ SUB defineGameLines
     src "    LOOP UNTIL y <= ceilY(columnAt(x)) OR x > ball.x + 2000"
     src "    ball.origin.x = x"
     src "    ball.origin.y = ceilY(columnAt(x))"
-    srcAt 504
+    srcAt 496
     src "SUB updateWorld"
     src "    DIM zone AS LONG"
     src "    IF ball.x > farthest THEN farthest = ball.x"
     src "    zone = colZone(columnAt(ball.x))"
-    srcAt 521
+    srcAt 513
     src "    IF columnAt(ball.x) + 80 > totalColumns THEN addZone colZone(totalColumns) + 1"
     src "    score = ringPoints + INT((farthest - runStart) / 60) / 10"
-    srcAt 541
+    srcAt 533
     src "SUB doCamera"
     src "    DIM target AS SINGLE"
     src "    IF state = IDLE THEN"
@@ -4538,13 +4462,13 @@ SUB defineGameLines
     src "    target = _HEIGHT / 2 - ball.y - cameraOffset.y"
     src "    IF state = HALTED THEN cameraY = cameraY + (target - cameraY) * .1 ELSE cameraY = target"
     src "END SUB"
-    srcAt 609
+    srcAt 601
     src "SUB addZone (zone AS LONG)"
-    srcAt 615
-    src "    setRand zone * 37"
+    srcAt 607
+    src "    setRand zone"
     src "    gap = 660 - zone * 12"
     src "    IF gap < 560 THEN gap = 560"
-    srcAt 639
+    srcAt 631
     src "            slope = slope * .95 + (getRND - .47) * 14"
     src "        END IF"
     src "        IF slope < -12 THEN slope = -12 'up"
@@ -4558,13 +4482,13 @@ SUB defineGameLines
     src "        ceilY(c) = midLine - gap / 2 + (getRND - .47) * uneven"
     src "        floorY(c) = midLine + gap / 2 + (getRND - .47) * uneven"
     src "        colZone(c) = zone"
-    srcAt 731
+    srcAt 723
     src "SUB updateRings"
-    srcAt 738
+    srcAt 730
     src "                    ring(i).angle = .32 * SIN(ringClock * .04 + ring(i).phase)"
     src "                    ring(i).x = ring(i).anchorX + ring(i).arm * SIN(ring(i).angle)"
     src "                    ring(i).y = ring(i).anchorY + ring(i).arm * COS(ring(i).angle)"
-    srcAt 745
+    srcAt 737
     src "            IF ring(i).hit = 0 AND ball.x >= ring(i).x AND state <> HALTED THEN"
     src "                d = ABS(ball.y - ring(i).y)"
     src "                reach = ringRadius + ball.radius / 2"
@@ -4573,63 +4497,63 @@ SUB defineGameLines
     src "                    ring(i).hit = 1"
     src "                    IF combo < maxCombo - 1 THEN combo = combo + 1"
     src "                    ringPoints = ringPoints + combo + 1"
-    srcAt 761
+    srcAt 753
     src "                    burst ring(i).x, ring(i).y + ring(i).center, 50, 105, 216, 94, 6"
     src "                    IF glassSound > 0 THEN _SNDPLAYCOPY glassSound"
     src "                ELSEIF d < reach THEN"
     src "                    ring(i).hit = 2"
     src "                    combo = 0"
     src "                    ringPoints = ringPoints + 1"
-    srcAt 771
+    srcAt 763
     src "                    ring(i).hit = 3"
     src "                    combo = 0"
-    srcAt 798
+    srcAt 790
     src "FUNCTION sx& (x AS SINGLE)"
     src "    '2D view: world to screen, zoomed around the ball"
     src "    sx& = (x + camera - _WIDTH(gameScreen) / 3) * zoom2D + _WIDTH(gameScreen) / 3"
     src "END FUNCTION"
-    srcAt 803
+    srcAt 795
     src "FUNCTION sy& (y AS SINGLE)"
     src "    sy& = (y + cameraY - _HEIGHT(gameScreen) / 2) * zoom2D + _HEIGHT(gameScreen) / 2"
     src "END FUNCTION"
-    srcAt 807
+    srcAt 799
     src "SUB drawBlocks"
-    srcAt 824
+    srcAt 816
     src "        x1 = sx((c - 1) * blockSize): x2 = sx(c * blockSize) - 1"
     src "        y1 = sy(ceilY(column)): y2 = sy(floorY(column))"
     src "        LINE (x1, 0)-(x2, y1), shade(front, .8), BF"
     src "        LINE (x1, y1 - 5)-(x2, y1), edges, BF"
     src "        LINE (x1, y2)-(x2, _HEIGHT), front, BF"
     src "        LINE (x1, y2)-(x2, y2 + 7), edges, BF"
-    srcAt 839
+    srcAt 831
     src "SUB drawRing2D (i AS LONG)"
-    srcAt 843
+    srcAt 835
     src "    tiltX = SIN(ring(i).angle)"
     src "    tiltY = COS(ring(i).angle)"
-    srcAt 846
+    srcAt 838
     src "    FOR a = 0 TO _PI(2) STEP .06"
     src "        u = ringRadius * COS(a)"
     src "        IF ring(i).kind = TALLRINGS THEN u = u + SGN(u) * tallRing"
     src "        w = ringRadius * .4 * SIN(a)"
     src "        CircleFill sx(ring(i).x + u * tiltX + w * tiltY), sy(ring(i).y + u * tiltY - w * tiltX), 2, _RGB32(255, 255, 255)"
-    srcAt 869
+    srcAt 861
     src "FUNCTION addParticle (x AS SINGLE, y AS SINGLE, kind AS INTEGER, parent AS LONG)"
-    srcAt 873
+    srcAt 865
     src "    IF totalFree > 0 THEN"
     src "        newParticle = freeParticle(totalFree)"
     src "        totalFree = totalFree - 1"
     src "    ELSE"
     src "        'with no free slots, the ones in use are exactly the first totalLive"
     src "        newParticle = totalLive + 1"
-    srcAt 904
+    srcAt 896
     src "        CASE FIRE"
     src "            particle(newParticle).vel.y = SIN(a)"
     src "            particle(newParticle).vel.x = COS(a)"
     src "            particle(newParticle).pos.z = (RND - .5) * ball.radius"
     src "            particle(newParticle).vel.z = (RND - .5) * 2"
-    srcAt 924
+    srcAt 916
     src "SUB emitFire"
-    srcAt 937
+    srcAt 929
     src "    total = 14 + combo * 2"
     src "    FOR i = 1 TO total"
     src "        f = (i - RND) / total"
@@ -4639,9 +4563,9 @@ SUB defineGameLines
     src "        'flames are dragged along by the ball for a bit"
     src "        particle(n).vel.x = particle(n).vel.x * .8 + dx * .3"
     src "        particle(n).vel.y = particle(n).vel.y * .8 + dy * .3"
-    srcAt 958
+    srcAt 950
     src "SUB doParticles"
-    srcAt 964
+    srcAt 956
     src "        particle(i).generation = particle(i).generation + 1"
     src ""
     src "        particle(i).vel.y = particle(i).vel.y + particle(i).acc.y"
@@ -4649,12 +4573,12 @@ SUB defineGameLines
     src ""
     src "        particle(i).vel.x = particle(i).vel.x + particle(i).acc.x"
     src "        particle(i).pos.x = particle(i).pos.x + particle(i).vel.x"
-    srcAt 986
+    srcAt 978
     src "            CASE FIRE"
     src "                'air drag and turbulence"
     src "                particle(i).vel.x = particle(i).vel.x * .92 + (RND - .5) * .5"
     src "                particle(i).vel.y = particle(i).vel.y * .92 + (RND - .5) * .5"
-    srcAt 1004
+    srcAt 996
     src "        'close the gaps left by the ones that are gone"
     src "        IF alive THEN"
     src "            kept = kept + 1"
@@ -4665,9 +4589,9 @@ SUB defineGameLines
     src "        END IF"
     src "    NEXT"
     src "    totalLive = kept"
-    srcAt 1024
+    srcAt 1016
     src "FUNCTION flameColor~& (s AS LONG)"
-    srcAt 1026
+    srcAt 1018
     src "    DIM f AS SINGLE"
     src "    f = s / (flameSteps - 1)"
     src "    IF f < .2 THEN"
@@ -4677,10 +4601,10 @@ SUB defineGameLines
     src "    ELSE"
     src "        flameColor~& = _RGBA32(lerp(255, 175, (f - .5) / .5), lerp(125, 20, (f - .5) / .5), lerp(20, 8, (f - .5) / .5), lerp(200, 45, (f - .5) / .5))"
     src "    END IF"
-    srcAt 1231
+    srcAt 1149
     src "FUNCTION lerp! (start!, stp!, amt!)"
     src "    lerp! = amt! * (stp! - start!) + start!"
-    srcAt 1522
+    srcAt 1440
     src "FUNCTION columnAt& (x AS SINGLE)"
     src "    DIM c AS LONG"
     src "    c = INT(x / blockSize) + 1"
@@ -4688,7 +4612,7 @@ SUB defineGameLines
     src "    IF c > totalColumns THEN c = totalColumns"
     src "    columnAt& = c"
     src "END FUNCTION"
-    srcAt 1530
+    srcAt 1448
     src "SUB checkBlocks"
     src "    'The ball touches a column if any part of it is past that column's ceiling or floor."
     src "    'Slightly forgiving: near misses should feel like near misses."
@@ -4699,9 +4623,9 @@ SUB defineGameLines
     src "        IF ball.y - r < ceilY(c) OR ball.y + r > floorY(c) THEN ballHit = true"
     src "    NEXT"
     src "END SUB"
-    srcAt 1550
+    srcAt 1468
     src "SUB drawScene"
-    srcAt 1553
+    srcAt 1471
     src "    IF view3D THEN"
     src "        viewBlend = viewBlend + frameSteps / viewSteps"
     src "        IF viewBlend > 1 THEN viewBlend = 1"
@@ -4709,7 +4633,7 @@ SUB defineGameLines
     src "        viewBlend = viewBlend - frameSteps / viewSteps"
     src "        IF viewBlend < 0 THEN viewBlend = 0"
     src "    END IF"
-    srcAt 1565
+    srcAt 1483
     src "        CLS , _RGBA32(0, 0, 0, 0)"
     src "        draw3D"
     src "        'By the end of the way to 2D everything is in the same place in both views, so one can fade into the other"
@@ -4720,15 +4644,15 @@ SUB defineGameLines
     src "            _DEST gameScreen"
     src "            showFlatLayer opacity"
     src "        END IF"
-    srcAt 1578
+    srcAt 1496
     src "SUB drawFlat"
     src "    drawBlocks"
     src "    drawBall2D"
     src "    drawParticles2D"
     src "END SUB"
-    srcAt 1604
+    srcAt 1522
     src "SUB makeBlockTextures"
-    srcAt 1617
+    srcAt 1535
     src "                SELECT CASE surface"
     src "                    CASE 0: c = pal(z, odd) 'floor fronts"
     src "                    CASE 1: c = shade(pal(z, odd), .72) 'ceiling fronts"
@@ -4738,15 +4662,15 @@ SUB defineGameLines
     src "                END SELECT"
     src "                FOR v = 0 TO 31"
     src "                    f = v / 31"
-    srcAt 1652
+    srcAt 1570
     src "SUB makeSprites"
-    srcAt 1658
+    srcAt 1576
     src "    makeSprite 0, _RGB32(255, 250, 225), .8, 0 'ball"
     src "    makeSprite 1, _RGB32(238, 200, 94), 0, 0 'glow"
     src "    FOR i = 0 TO 7"
     src "        makeSprite 6 + i, _RGBA32(33, 17, 39, 100 - i * 12), .5, 0 'fading smoke"
     src "    NEXT"
-    srcAt 1665
+    srcAt 1583
     src "    makeLine WHITELINE, _RGB32(225, 240, 255)"
     src "    makeLine GREENLINE, _RGB32(90, 230, 110)"
     src "    makeLine STRINGLINE, _RGB32(255, 220, 140)"
@@ -4755,7 +4679,7 @@ SUB defineGameLines
     src "    NEXT"
     src "    FOR i = HOTSPARK TO COLDSPARK"
     src "        makeLine i, sparkColor(i)"
-    srcAt 1712
+    srcAt 1630
     src "SUB toView (x AS SINGLE, y AS SINGLE, z AS SINGLE)"
     src "    'The result goes in the shared variable eye, as QBJS can't return values through parameters"
     src "    DIM dx AS SINGLE, dy AS SINGLE, dz AS SINGLE, away AS SINGLE"
@@ -4767,7 +4691,7 @@ SUB defineGameLines
     src "    eye.y = dy * cam3D.pitchCos - away * cam3D.pitchSin"
     src "    eye.z = dy * cam3D.pitchSin + away * cam3D.pitchCos"
     src "END SUB"
-    srcAt 1724
+    srcAt 1642
     src "FUNCTION fogRow! (surface AS LONG, z AS SINGLE, vz AS SINGLE, extra AS SINGLE)"
     src "    'Row of the texture where this surface has faded enough into the sky"
     src "    DIM f AS SINGLE"
@@ -4778,9 +4702,9 @@ SUB defineGameLines
     src "    IF f > 1 THEN f = 1"
     src "    fogRow! = surface * 32 + 1 + f * 29"
     src "END FUNCTION"
-    srcAt 1735
+    srcAt 1653
     src "SUB quad3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE, x4 AS SINGLE, y4 AS SINGLE, z4 AS SINGLE, u AS SINGLE, surface AS LONG, extra AS SINGLE)"
-    srcAt 1740
+    srcAt 1658
     src "    toView x1, y1, z1: ax = eye.x: ay = eye.y: az = eye.z"
     src "    toView x2, y2, z2: bx = eye.x: by = eye.y: bz = eye.z"
     src "    toView x3, y3, z3: cx = eye.x: cy = eye.y: cz = eye.z"
@@ -4792,9 +4716,9 @@ SUB defineGameLines
     src "    vd = fogRow(surface, z4, dz, extra * cam3D.depth)"
     src "    tri3D u, va, u, vb, u, vc, blockTexture, ax, ay, az, bx, by, bz, cx, cy, cz"
     src "    tri3D u, va, u, vc, u, vd, blockTexture, ax, ay, az, cx, cy, cz, dx, dy, dz"
-    srcAt 1753
+    srcAt 1671
     src "SUB column3D (c AS LONG)"
-    srcAt 1759
+    srcAt 1677
     src "    x1 = (c - 1) * blockSize"
     src "    x2 = x1 + blockSize"
     src "    IF x1 > cam3D.x THEN side = x1 ELSE side = x2 'only one of the sides can face the camera"
@@ -4813,17 +4737,17 @@ SUB defineGameLines
     src "    'the floor goes on into the distance, a bit lower"
     src "    quad3D x1, bottom + 40, pillarBack, x2, bottom + 40, pillarBack, x2, bottom + 40, distantBack, x1, bottom + 40, distantBack, u, 4, 0"
     src "    quad3D side, bottom + 40, pillarBack, side, bottom + 240, pillarBack, side, bottom + 240, distantBack, side, bottom + 40, distantBack, u, 4, .1"
-    srcAt 1779
+    srcAt 1697
     src "SUB sprite3D (x AS SINGLE, y AS SINGLE, z AS SINGLE, r AS SINGLE, index AS LONG)"
-    srcAt 1781
+    srcAt 1699
     src "    toView x, y, z: vx = eye.x: vy = eye.y: vz = eye.z"
     src "    IF vz > -5 OR ABS(vx) > -vz + r THEN EXIT SUB"
     src "    u1 = index * spriteSize + 1: u2 = u1 + spriteSize - 3: v2 = spriteSize - 2"
     src "    tri3D u1, 1, u2, 1, u2, v2, spriteTexture, vx - r, vy + r, vz, vx + r, vy + r, vz, vx + r, vy - r, vz"
     src "    tri3D u1, 1, u2, v2, u1, v2, spriteTexture, vx - r, vy + r, vz, vx + r, vy - r, vz, vx - r, vy - r, vz"
-    srcAt 1788
+    srcAt 1706
     src "SUB line3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, thickness AS SINGLE, index AS LONG)"
-    srcAt 1793
+    srcAt 1711
     src "    l = dist(ax, ay, bx, by)"
     src "    IF l < .1 OR az > -5 OR bz > -5 THEN EXIT SUB"
     src "    nx = -(by - ay) / l * thickness / 2"
@@ -4831,9 +4755,9 @@ SUB defineGameLines
     src "    u = (index + .5) * spriteSize"
     src "    tri3D u, 1, u, 62, u, 62, spriteTexture, ax - nx, ay - ny, az, ax + nx, ay + ny, az, bx + nx, by + ny, bz"
     src "    tri3D u, 1, u, 62, u, 1, spriteTexture, ax - nx, ay - ny, az, bx + nx, by + ny, bz, bx - nx, by - ny, bz"
-    srcAt 1802
+    srcAt 1720
     src "SUB circle3D (i AS LONG, radius AS SINGLE, stretch AS SINGLE, offset AS SINGLE, thickness AS SINGLE, index AS LONG, nearSide AS _BYTE)"
-    srcAt 1808
+    srcAt 1726
     src "    FOR n = 0 TO segments"
     src "        u = radius * COS((n + .5) * _PI(2) / segments)"
     src "        z = radius * SIN((n + .5) * _PI(2) / segments)"
@@ -4846,16 +4770,16 @@ SUB defineGameLines
     src "        IF n > 0 AND isNear = nearSide THEN line3D x1, y1, z1, x2, y2, z, thickness, index"
     src "        x1 = x2: y1 = y2: z1 = z"
     src "    NEXT"
-    srcAt 1841
+    srcAt 1759
     src "SUB drawSky3D (zone AS LONG, opacity AS LONG)"
     src "    DIM u AS SINGLE"
     src "    u = (paletteOf(zone) - 1) * 32 + opacity * 4 + 1.5"
     src "    tri3D u, 1, u, 1, u, 62, skyTexture, -9000, 5500, -9000, 9000, 5500, -9000, 9000, -5500, -9000"
     src "    tri3D u, 1, u, 62, u, 62, skyTexture, -9000, 5500, -9000, 9000, -5500, -9000, -9000, -5500, -9000"
     src "END SUB"
-    srcAt 1848
+    srcAt 1766
     src "SUB draw3D"
-    srcAt 1854
+    srcAt 1772
     src "    cam3D.depth = viewBlend * viewBlend * (3 - 2 * viewBlend)"
     src "    ballX = lerp(-_WIDTH(gameScreen) / 6 / zoom2D, cam3D.ballX, cam3D.depth)"
     src "    'the field of view is 90 degrees, scaled by the proportions of the screen"
@@ -4865,13 +4789,13 @@ SUB defineGameLines
     src "    cam3D.cos = COS(cam3D.yaw * cam3D.depth)"
     src "    cam3D.pitchSin = SIN(cam3D.pitch * cam3D.depth)"
     src "    cam3D.pitchCos = COS(cam3D.pitch * cam3D.depth)"
-    srcAt 1870
+    srcAt 1788
     src "    'The depth buffer can't be cleared while locked (as the previous frame left it), and"
     src "    'QB64-PE only switches modes when something is drawn, hence the invisible triangle."
     src "    depth3D DEPTHON"
     src "    tri3D 1, 1, 1, 1, 1, 1, skyTexture, 0, 0, -9000, 0, 0, -9000, 0, 0, -9000"
     src "    depth3D DEPTHCLEAR"
-    srcAt 1876
+    srcAt 1794
     src "    drawSky3D previousZone, 7"
     src "    drawSky3D level, INT(skyBlend * 7)"
     src "    depth3D DEPTHON"
@@ -4882,9 +4806,9 @@ SUB defineGameLines
     src "    NEXT"
     src ""
     src "    'glowing things are hidden by blocks but not by each other"
-    srcAt 1903
+    srcAt 1821
     src "    drawRings3D false"
-    srcAt 1921
+    srcAt 1839
     src "    'flames are drawn from cold to hot, so the trail glows from the inside"
     src "    FOR pass = 2 TO 0 STEP -1"
     src "        FOR n = 1 TO totalLive"
@@ -4892,16 +4816,16 @@ SUB defineGameLines
     src "            IF particle(i).kind = FIRE THEN"
     src "                c = flameStep(i)"
     src "                IF c \ 4 = pass THEN sprite3D particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, particleSize(i), FLAME + c"
-    srcAt 1946
+    srcAt 1864
     src "    IF showBall THEN sprite3D ball.x, ball.y, 0, ball.radius * 1.25, 0"
     src "    drawRings3D true"
-    srcAt 1953
+    srcAt 1871
     src "SUB tri3D (u1 AS SINGLE, v1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE, u3 AS SINGLE, v3 AS SINGLE, tex AS LONG, x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE, z2 AS SINGLE, x3 AS SINGLE, y3 AS SINGLE, z3 AS SINGLE)"
-    srcAt 1998
+    srcAt 1916
     src "    _MAPTRIANGLE (u1, v1)-(u2, v2)-(u3, v3), tex TO(x1, y1, z1)-(x2, y2, z2)-(x3, y3, z3), , _SMOOTH"
-    srcAt 2002
+    srcAt 1920
     src "SUB depth3D (mode AS LONG)"
-    srcAt 2013
+    srcAt 1931
     src "    SELECT CASE mode"
     src "        CASE 0: _DEPTHBUFFER LOCK"
     src "        CASE 1: _DEPTHBUFFER ON"

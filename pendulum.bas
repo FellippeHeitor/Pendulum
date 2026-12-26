@@ -186,16 +186,8 @@ DIM SHARED totalLive AS LONG, totalFree AS LONG
 REDIM SHARED deathNote(1 TO 1) AS STRING, deathNoteIndex AS INTEGER
 DIM thisParticle AS LONG, stepNumber AS LONG
 
-CONST maxRND = 10000
-DIM SHARED rndTable(1 TO maxRND) AS SINGLE
-DIM SHARED rndIndex AS LONG
-DIM SHARED perlin(4096) AS SINGLE 'used by noise!
-
-RANDOMIZE 37
+DIM SHARED worldRandom AS DOUBLE 'the last random number used to build the world; see getRND
 DIM i&
-FOR i& = 1 TO maxRND
-    rndTable(i&) = noise(i&, 0, 0)
-NEXT
 
 RANDOMIZE TIMER
 
@@ -612,7 +604,7 @@ SUB addZone (zone AS LONG)
     DIM i AS LONG, c AS LONG, nextRing AS LONG, d AS SINGLE, previous AS SINGLE, steep AS SINGLE
     DIM slope AS SINGLE, gap AS SINGLE, uneven AS SINGLE, chance AS SINGLE
 
-    setRand zone * 37
+    setRand zone
     gap = 660 - zone * 12
     IF gap < 560 THEN gap = 560
     nextRing = 9
@@ -1098,18 +1090,26 @@ SUB drawParticles2D
     NEXT
 END SUB
 
-SUB setRand (seed&)
-    IF seed& > UBOUND(rndtable) OR seed& < 1 THEN
-        rndIndex = 1
-    ELSE
-        rndIndex = seed&
-    END IF
+SUB setRand (seed AS LONG)
+    'Each zone starts from its own number, far apart from the others, so no zone repeats part of another.
+    'This doesn't use RND because it must build the same world in QB64-PE and in the browser.
+    DIM skipped AS SINGLE
+    worldRandom = seed
+    skipped = getRND 'the first ones are too alike from one zone to the next
 END SUB
 
 FUNCTION getRND
-    rndIndex = rndIndex + 1
-    IF rndIndex > UBOUND(rndtable) THEN rndIndex = 1
-    getRND = rndTable(rndIndex)
+    'Four random numbers in one, each with half the weight of the previous: from 0 to .94, mostly close to .47
+    DIM i AS LONG, total AS SINGLE, weight AS SINGLE
+    weight = .5
+    FOR i = 1 TO 4
+        'the remainder of a division, as MOD would lose precision with numbers this big
+        worldRandom = worldRandom * 16807
+        worldRandom = worldRandom - INT(worldRandom / 2147483647) * 2147483647
+        total = total + worldRandom / 2147483647 * weight
+        weight = weight / 2
+    NEXT
+    getRND = total
 END FUNCTION
 
 SUB nextFrame (fps AS LONG)
@@ -1145,88 +1145,6 @@ END SUB
 SUB slowMo
     frameRate = 20: frameRateRestoreTimer = TIMER
 END SUB
-
-FUNCTION noise! (x AS SINGLE, y AS SINGLE, z AS SINGLE)
-    STATIC p5NoiseSetup AS _BYTE
-    STATIC PERLIN_YWRAPB AS SINGLE, PERLIN_YWRAP AS SINGLE
-    STATIC PERLIN_ZWRAPB AS SINGLE, PERLIN_ZWRAP AS SINGLE
-    STATIC PERLIN_SIZE AS SINGLE, perlin_octaves AS SINGLE
-    STATIC perlin_amp_falloff AS SINGLE
-
-    IF NOT p5NoiseSetup THEN
-        p5NoiseSetup = true
-
-        PERLIN_YWRAPB = 4
-        PERLIN_YWRAP = INT(1 * (2 ^ PERLIN_YWRAPB))
-        PERLIN_ZWRAPB = 8
-        PERLIN_ZWRAP = INT(1 * (2 ^ PERLIN_ZWRAPB))
-        PERLIN_SIZE = 4095
-
-        perlin_octaves = 4
-        perlin_amp_falloff = 0.5
-
-        DIM i AS SINGLE
-        FOR i = 0 TO PERLIN_SIZE + 1
-            perlin(i) = RND
-        NEXT
-    END IF
-
-    x = ABS(x)
-    y = ABS(y)
-    z = ABS(z)
-
-    DIM xi AS SINGLE, yi AS SINGLE, zi AS SINGLE
-    xi = INT(x)
-    yi = INT(y)
-    zi = INT(z)
-
-    DIM xf AS SINGLE, yf AS SINGLE, zf AS SINGLE
-    xf = x - xi
-    yf = y - yi
-    zf = z - zi
-
-    DIM r AS SINGLE, ampl AS SINGLE, o AS SINGLE
-    r = 0
-    ampl = .5
-
-    FOR o = 1 TO perlin_octaves
-        DIM of AS SINGLE, rxf AS SINGLE
-        DIM ryf AS SINGLE, n1 AS SINGLE, n2 AS SINGLE, n3 AS SINGLE
-        of = xi + INT(yi * (2 ^ PERLIN_YWRAPB)) + INT(zi * (2 ^ PERLIN_ZWRAPB))
-
-        rxf = 0.5 * (1.0 - COS(xf * _PI))
-        ryf = 0.5 * (1.0 - COS(yf * _PI))
-
-        n1 = perlin(of AND PERLIN_SIZE)
-        n1 = n1 + rxf * (perlin((of + 1) AND PERLIN_SIZE) - n1)
-        n2 = perlin((of + PERLIN_YWRAP) AND PERLIN_SIZE)
-        n2 = n2 + rxf * (perlin((of + PERLIN_YWRAP + 1) AND PERLIN_SIZE) - n2)
-        n1 = n1 + ryf * (n2 - n1)
-
-        of = of + PERLIN_ZWRAP
-        n2 = perlin(of AND PERLIN_SIZE)
-        n2 = n2 + rxf * (perlin((of + 1) AND PERLIN_SIZE) - n2)
-        n3 = perlin((of + PERLIN_YWRAP) AND PERLIN_SIZE)
-        n3 = n3 + rxf * (perlin((of + PERLIN_YWRAP + 1) AND PERLIN_SIZE) - n3)
-        n2 = n2 + ryf * (n3 - n2)
-
-        n1 = n1 + (0.5 * (1.0 - COS(zf * _PI))) * (n2 - n1)
-
-        r = r + n1 * ampl
-        ampl = ampl * perlin_amp_falloff
-        xi = INT(xi * (2 ^ 1))
-        xf = xf * 2
-        yi = INT(yi * (2 ^ 1))
-        yf = yf * 2
-        zi = INT(zi * (2 ^ 1))
-        zf = zf * 2
-
-        IF xf >= 1.0 THEN xi = xi + 1: xf = xf - 1
-        IF yf >= 1.0 THEN yi = yi + 1: yf = yf - 1
-        IF zf >= 1.0 THEN zi = zi + 1: zf = zf - 1
-    NEXT
-    noise! = r
-END FUNCTION
 
 FUNCTION lerp! (start!, stp!, amt!)
     lerp! = amt! * (stp! - start!) + start!
