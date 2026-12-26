@@ -4,6 +4,10 @@
 '
 'Original game concept by Voodoo/h8games: https://itunes.apple.com/us/app/fire-rides/id1279296287?mt=8
 '
+'Pendulum physics:
+'    First study based on Daniel Shiffman's Nature of Code: http://alpha.editor.p5js.org/natureofcode/sketches/SyXJrlZOl
+'    Thanks to STxAxTIC, who worked out the math that made the ball swing for real (see doPhysics)
+'
 'Source audio material:
 '    Fireball whoosh sound: https://freesound.org/s/248116/
 '    Thump + Match sizzle sound: https://freesound.org/s/368606/ + https://freesound.org/s/237406/
@@ -416,6 +420,11 @@ DATA 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 DATA 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255,0,0,0,255,255,255,255,255,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
 
 SUB doPhysics
+    'With a nod to STxAxTIC, who revamped the physics of this game in December 2017. The equations have been
+    'rewritten since then, but these ideas of his are still at work here:
+    '  - when the string catches, only the speed that goes around the tether point is kept;
+    '  - the extra push is given along the arc, never along the string;
+    '  - the ball is let go with the velocity it already has.
     DIM v AS SINGLE
     IF state = SWINGING OR state = IDLE THEN
         'A real pendulum: the string has a fixed length and only gravity changes the speed,
