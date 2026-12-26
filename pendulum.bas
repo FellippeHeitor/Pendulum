@@ -39,7 +39,9 @@ DIM SHARED respawnDelay AS SINGLE, hideRed AS SINGLE
 DIM SHARED whooshSound AS LONG, fireOutSound AS LONG
 DIM SHARED glassSound AS LONG, particlesSound AS LONG
 DIM SHARED stretchLevel AS INTEGER, stretchingString AS newVector
-DIM SHARED view3D AS _BYTE
+DIM SHARED view3D AS _BYTE 'the view chosen with V...
+DIM SHARED viewBlend AS SINGLE '...and how far the camera is on its way there: 0 is 2D, 1 is 3D
+DIM SHARED flatLayer AS LONG 'the 2D view, while it fades in or out over the 3D one
 DIM SHARED holding AS _BYTE, onTitle AS _BYTE, hideBall AS _BYTE
 DIM SHARED lives AS INTEGER, combo AS INTEGER
 DIM SHARED popup.text AS STRING, popup.points AS STRING, popup.time AS SINGLE
@@ -47,6 +49,7 @@ DIM SHARED score AS SINGLE, ringPoints AS LONG, runStart AS SINGLE, farthest AS 
 DIM SHARED bestScore AS SINGLE, unlockedLevel AS LONG, startZone AS LONG
 DIM SHARED previousZone AS LONG, skyBlend AS SINGLE
 DIM SHARED cam3D.x AS SINGLE, cam3D.y AS SINGLE, cam3D.z AS SINGLE
+DIM SHARED cam3D.depth AS SINGLE 'from 0, a world as flat as in 2D, to 1
 DIM SHARED cam3D.sin AS SINGLE, cam3D.cos AS SINGLE, cam3D.pitchSin AS SINGLE, cam3D.pitchCos AS SINGLE
 DIM SHARED eye AS newVector 'a point as seen by the camera, set by toView
 DIM SHARED blockTexture AS LONG, skyTexture AS LONG, spriteTexture AS LONG
@@ -102,6 +105,8 @@ CONST HOTSPARK = 33, WARMSPARK = 34, COLDSPARK = 35
 
 '2D view
 CONST zoom2D = .62
+CONST viewSteps = 50 'how long the camera takes between the 2D and 3D views
+CONST flatFade = .05 'how close to 2D the camera must be for the 2D view to start showing
 
 gameWidth = 1000
 gameHeight = 650
@@ -114,6 +119,8 @@ SCREEN gameScreen
 _TITLE "Pendulum"
 _PRINTMODE _KEEPBACKGROUND
 view3D = true
+viewBlend = 1
+flatLayer = _NEWIMAGE(gameWidth, gameHeight, 32)
 
 DIM SHARED charSet(255, 1 TO 16, 1 TO 8) AS _UNSIGNED _BYTE
 DIM SHARED fontSize AS SINGLE
@@ -280,9 +287,7 @@ DO
         doParticles
     NEXT
 
-    drawWorld
-    drawBall2D
-    IF view3D THEN draw3D ELSE drawParticles2D
+    drawScene
 
     IF willRespawn THEN
         LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(72, 0, 0, 110), BF
@@ -843,7 +848,7 @@ SUB drawRing2D (i AS LONG)
 END SUB
 
 SUB drawBall2D
-    IF view3D OR willRespawn OR hideBall THEN EXIT SUB
+    IF willRespawn OR hideBall THEN EXIT SUB
     IF state = STRETCHING THEN ThickLine sx(ball.x), sy(ball.y), sx(stretchingString.x), sy(stretchingString.y), _RGB32(255, 240, 200), 3
     IF state = SWINGING OR state = IDLE THEN ThickLine sx(ball.x), sy(ball.y), sx(ball.origin.x), sy(ball.origin.y), _RGB32(255, 240, 200), 3
     FOR p = glowRadius TO 1 STEP -1
@@ -1367,17 +1372,12 @@ SUB drawTitle
 END SUB
 
 SUB pauseGame
-    DIM pausedAt AS SINGLE, elapsed AS SINGLE, released AS _BYTE, snapshot AS LONG
+    DIM pausedAt AS SINGLE, elapsed AS SINGLE, released AS _BYTE
     pausedAt = TIMER
-    snapshot = _COPYIMAGE(0, 32)
     DO
         readInput
-        IF view3D THEN
-            drawWorld
-            draw3D
-        ELSE
-            _PUTIMAGE (0, 0), snapshot
-        END IF
+        drawScene
+        IF NOT view3D THEN showHUD
         LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, 120), BF
         printCentered 180, 6, "PAUSED"
         printCentered 330, 2, "Hold ENTER, SPACE or click to resume"
@@ -1397,7 +1397,6 @@ SUB pauseGame
             EXIT DO
         END IF
     LOOP
-    _FREEIMAGE snapshot
     k = 0
 
     IF NOT onTitle THEN
@@ -1420,8 +1419,7 @@ SUB waitScreen (title$, text$)
             updateRings
             doParticles
         NEXT
-        drawWorld
-        IF view3D THEN draw3D ELSE drawParticles2D
+        drawScene
         LINE (0, 0)-(_WIDTH, _HEIGHT), _RGBA32(0, 0, 0, 90), BF
         printCentered 220, 4, title$
         printCentered 310, 3, text$
@@ -1540,13 +1538,55 @@ SUB respawnBall
     ball.y = (ceilY(c) + floorY(c)) / 2
 END SUB
 
-SUB drawWorld
+SUB drawScene
+    'Also moves the camera between the 2D and 3D views
+    DIM opacity AS SINGLE
     IF view3D THEN
+        viewBlend = viewBlend + frameSteps / viewSteps
+        IF viewBlend > 1 THEN viewBlend = 1
+    ELSE
+        viewBlend = viewBlend - frameSteps / viewSteps
+        IF viewBlend < 0 THEN viewBlend = 0
+    END IF
+
+    IF viewBlend = 0 THEN
+        drawFlat
+    ELSE
         'The software screen becomes a transparent layer for text, on top of the 3D scene
         CLS , _RGBA32(0, 0, 0, 0)
-    ELSE
-        drawBlocks
+        draw3D
+        'By the end of the way to 2D everything is in the same place in both views, so one can fade into the other
+        opacity = 1 - cam3D.depth / flatFade
+        IF opacity > 0 THEN
+            _DEST flatLayer
+            drawFlat
+            _DEST gameScreen
+            showFlatLayer opacity
+        END IF
     END IF
+END SUB
+
+SUB drawFlat
+    drawBlocks
+    drawBall2D
+    drawParticles2D
+END SUB
+
+SUB showFlatLayer (opacity AS SINGLE)
+$IF WEB THEN
+$IF JAVASCRIPT THEN
+    var c = QB.getImage(0).getContext("2d");
+    c.save();
+    c.globalAlpha = opacity;
+    c.drawImage(QB.getImage(flatLayer), 0, 0);
+    c.restore();
+$END IF
+$ELSE
+    _SETALPHA opacity * 255, , flatLayer
+    _DONTBLEND gameScreen
+    _PUTIMAGE (0, 0), flatLayer, gameScreen
+    _BLEND gameScreen
+$END IF
 END SUB
 
 '3D view ---------------------------------------------------------------------------------------------
@@ -1665,7 +1705,7 @@ SUB toView (x AS SINGLE, y AS SINGLE, z AS SINGLE)
     DIM dx AS SINGLE, dy AS SINGLE, dz AS SINGLE, away AS SINGLE
     dx = x - cam3D.x
     dy = cam3D.y - y
-    dz = z - cam3D.z
+    dz = z * cam3D.depth - cam3D.z
     eye.x = dx * cam3D.cos - dz * cam3D.sin
     away = dx * cam3D.sin + dz * cam3D.cos
     eye.y = dy * cam3D.pitchCos - away * cam3D.pitchSin
@@ -1695,8 +1735,8 @@ SUB quad3D (x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE
     IF az > -5 OR bz > -5 OR cz > -5 OR dz > -5 THEN EXIT SUB
     va = fogRow(surface, z1, az, 0)
     vb = fogRow(surface, z2, bz, 0)
-    vc = fogRow(surface, z3, cz, extra)
-    vd = fogRow(surface, z4, dz, extra)
+    vc = fogRow(surface, z3, cz, extra * cam3D.depth)
+    vd = fogRow(surface, z4, dz, extra * cam3D.depth)
     tri3D u, va, u, vb, u, vc, blockTexture, ax, ay, az, bx, by, bz, cx, cy, cz
     tri3D u, va, u, vc, u, vd, blockTexture, ax, ay, az, cx, cy, cz, dx, dy, dz
 END SUB
@@ -1754,13 +1794,15 @@ SUB circle3D (i AS LONG, radius AS SINGLE, stretch AS SINGLE, offset AS SINGLE, 
     'A circle facing the way the ball flies, tilted along with the string it hangs from
     DIM n AS LONG, u AS SINGLE, z AS SINGLE, x1 AS SINGLE, y1 AS SINGLE, z1 AS SINGLE, x2 AS SINGLE, y2 AS SINGLE
     DIM isNear AS _BYTE
+    DIM w AS SINGLE
     CONST segments = 40
     FOR n = 0 TO segments
         u = radius * COS((n + .5) * _PI(2) / segments)
         z = radius * SIN((n + .5) * _PI(2) / segments)
         u = u + SGN(u) * stretch + offset
-        x2 = ring(i).x + u * SIN(ring(i).angle)
-        y2 = ring(i).y + u * COS(ring(i).angle)
+        w = z * .4 * (1 - cam3D.depth) 'in 2D, rings are seen slightly from the side
+        x2 = ring(i).x + u * SIN(ring(i).angle) + w * COS(ring(i).angle)
+        y2 = ring(i).y + u * COS(ring(i).angle) - w * SIN(ring(i).angle)
         isNear = FALSE
         IF z + z1 > 0 THEN isNear = TRUE
         IF n > 0 AND isNear = nearSide THEN line3D x1, y1, z1, x2, y2, z, thickness, index
@@ -1796,16 +1838,23 @@ END SUB
 
 SUB draw3D
     DIM i AS LONG, n AS LONG, c AS LONG, pass AS LONG, first AS LONG, s AS SINGLE, x AS SINGLE, away AS SINGLE, above AS SINGLE
-    DIM showBall AS _BYTE
+    DIM showBall AS _BYTE, ballX AS SINGLE, ballZ AS SINGLE, focus AS SINGLE
 
-    cam3D.sin = SIN(cam3D.yaw)
-    cam3D.cos = COS(cam3D.yaw)
-    cam3D.pitchSin = SIN(cam3D.pitch)
-    cam3D.pitchCos = COS(cam3D.pitch)
-    away = cam3D.ballZ * cam3D.pitchCos
-    above = cam3D.ballZ * cam3D.pitchSin
-    cam3D.x = ball.x + cameraOffset.x - (cam3D.ballX * cam3D.cos + away * cam3D.sin)
-    cam3D.z = cam3D.ballX * cam3D.sin - away * cam3D.cos
+    'On the way to 2D the camera swings around to face the world head-on, while the world loses its
+    'depth. It ends where the ball has the same size and place on the screen as in the 2D view.
+    cam3D.depth = viewBlend * viewBlend * (3 - 2 * viewBlend)
+    ballX = lerp(-_WIDTH(gameScreen) / 6 / zoom2D, cam3D.ballX, cam3D.depth)
+    'the field of view is 90 degrees, scaled by the proportions of the screen
+    focus = _HEIGHT(gameScreen) / 2 / TAN(_PI / 4 * _HEIGHT(gameScreen) / _WIDTH(gameScreen))
+    ballZ = lerp(-focus / zoom2D, cam3D.ballZ, cam3D.depth)
+    cam3D.sin = SIN(cam3D.yaw * cam3D.depth)
+    cam3D.cos = COS(cam3D.yaw * cam3D.depth)
+    cam3D.pitchSin = SIN(cam3D.pitch * cam3D.depth)
+    cam3D.pitchCos = COS(cam3D.pitch * cam3D.depth)
+    away = ballZ * cam3D.pitchCos
+    above = ballZ * cam3D.pitchSin
+    cam3D.x = ball.x + cameraOffset.x - (ballX * cam3D.cos + away * cam3D.sin)
+    cam3D.z = ballX * cam3D.sin - away * cam3D.cos
     cam3D.y = _HEIGHT(gameScreen) / 2 - cameraY + above
     showBall = NOT willRespawn AND NOT hideBall
 
