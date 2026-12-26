@@ -1745,12 +1745,15 @@ END SUB
 SUB showColumns (phase AS LONG)
     '1: the middle line, 2: the gap, 3: uneven, 4: the finished blocks and their arrays
     DIM c AS LONG, n AS LONG, x1 AS LONG, x2 AS LONG, i AS LONG, f AS SINGLE, y1 AS SINGLE, y2 AS SINGLE, y AS LONG
-    IF visualT = 0 OR totalColumns = 0 THEN startWorld 34
-    fixedView 1240, (midY(3) + midY(22)) / 2, .36
+    DIM tall AS SINGLE, m AS SINGLE, previous AS SINGLE, start AS LONG
+    CONST hills = 23 'the lesson shows the 25 columns after this one, where zone 208 goes up and down
+    CONST stretched = 6
+    IF visualT = 0 OR totalColumns = 0 THEN startWorld 208
+    fixedView hills * blockSize + 1240, (midY(hills + 3) + midY(hills + 22)) / 2, .36
     IF phase = 4 THEN
         drawBlocks
         i = INT((mx - ancX) / zoom2D / blockSize + camX / blockSize) + 1
-        IF mx < 1 OR mx >= stageW OR my < stageTop OR my > textTop THEN i = 3 + (phaseT \ 40) MOD 20
+        IF mx < 1 OR mx >= stageW OR my < stageTop OR my > textTop THEN i = hills + 3 + (phaseT \ 40) MOD 20
         IF i < 1 THEN i = 1
         LINE (sx((i - 1) * blockSize), sy(ceilY(i)))-(sx(i * blockSize) - 1, sy(floorY(i))), &H50FFFFFF~&, BF
         y = sy(ceilY(i)): arrow sx((i - .5) * blockSize), y + 40, sx((i - .5) * blockSize), y, cPink
@@ -1765,23 +1768,29 @@ SUB showColumns (phase AS LONG)
     FOR i = 0 TO stageW STEP 36
         LINE (i, 0)-(i, stageH), &HFF1E1B2C~&
     NEXT
-    n = phaseT \ 8
-    IF phase > 1 THEN n = 40
-    FOR c = 1 TO 25
+    n = hills + phaseT \ 8
+    IF phase > 1 THEN n = hills + 40
+    'the hills are gentle, so at first the line is drawn taller than it is
+    tall = 1
+    IF phase = 1 THEN tall = stretched
+    IF phase = 2 THEN tall = lerp(stretched, 1, ease(phaseT, 10, 60)): start = 60
+    FOR c = hills + 1 TO hills + 25
+        m = camY + (midY(c) - camY) * tall
+        previous = camY + (midY(c - 1) - camY) * tall
         x1 = sx((c - 1) * blockSize): x2 = sx(c * blockSize)
         IF c <= n THEN
-            LINE (x1, sy(midY(c)) - 1)-(x2, sy(midY(c)) + 1), cYellow, BF
-            IF c > 1 THEN LINE (x1, sy(midY(c - 1)))-(x1, sy(midY(c))), &HFF8A7C40~&
+            LINE (x1, sy(m) - 1)-(x2, sy(m) + 1), cYellow, BF
+            IF c > hills + 1 THEN LINE (x1, sy(previous))-(x1, sy(m)), &HFF8A7C40~&
         END IF
         IF phase = 1 AND c = n THEN
-            CircleFill x2, sy(midY(c)), 6, cYellow
-            IF c > 1 THEN tag x2, sy(midY(c)) - 40, "slope = " + num$(midY(c) - midY(c - 1), 1), cText
+            CircleFill x2, sy(m), 6, cYellow
+            IF c > hills + 1 THEN tag x2, sy(m) - 40, "slope = " + num$(midY(c) - midY(c - 1), 1), cText
         END IF
         IF phase >= 2 THEN
-            f = ease(phaseT, c * 3, c * 3 + 30)
-            y1 = midY(c) - worldGap / 2: y2 = midY(c) + worldGap / 2
+            f = ease(phaseT, start + (c - hills) * 3, start + (c - hills) * 3 + 30)
+            y1 = m - worldGap / 2: y2 = m + worldGap / 2
             IF phase = 2 THEN
-                y1 = lerp(midY(c), y1, f): y2 = lerp(midY(c), y2, f)
+                y1 = lerp(m, y1, f): y2 = lerp(m, y2, f)
             ELSE
                 y1 = lerp(y1, ceilY(c), f): y2 = lerp(y2, floorY(c), f)
             END IF
@@ -1793,11 +1802,14 @@ SUB showColumns (phase AS LONG)
             END IF
         END IF
     NEXT
-    IF phase = 1 AND phaseT > 330 THEN phaseT = 0
-    IF phase = 2 THEN
-        arrow 430, sy(midY(13)), 430, sy(midY(13) - worldGap / 2) + 4, cText
-        arrow 430, sy(midY(13)), 430, sy(midY(13) + worldGap / 2) - 4, cText
-        tag 500, sy(midY(13)) + 34, "gap = " + num$(worldGap, 0), cText
+    IF phase = 1 THEN
+        tag stageW / 2, 40, "Drawn " + num$(stretched, 0) + " times as tall, to see the hills better", cDim
+        IF phaseT > 330 THEN phaseT = 0
+    END IF
+    IF phase = 2 AND phaseT > start + 60 THEN
+        arrow 430, sy(midY(hills + 13)), 430, sy(midY(hills + 13) - worldGap / 2) + 4, cText
+        arrow 430, sy(midY(hills + 13)), 430, sy(midY(hills + 13) + worldGap / 2) - 4, cText
+        tag 500, sy(midY(hills + 13)) + 34, "gap = " + num$(worldGap, 0), cText
     END IF
 END SUB
 
