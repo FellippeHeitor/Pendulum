@@ -114,6 +114,24 @@ CONST FLAME = 21, flameSteps = 12 'fire, from hot to cold
 CONST DEPTHLOCK = 0, DEPTHON = 1, DEPTHCLEAR = 2 'for depth3D
 CONST HOTSPARK = 33, WARMSPARK = 34, COLDSPARK = 35
 
+'Light that the fire casts on the blocks: a few lamps, moved around by findLights
+TYPE lampType
+    x AS SINGLE
+    y AS SINGLE
+    z AS SINGLE
+    reach AS SINGLE 'how far its light goes
+    kind AS LONG
+END TYPE
+CONST BALLLIGHT = 0, FIRELIGHT = 1
+CONST trailLamps = 4, maxSparkLamps = 24
+CONST ballReach = 620, trailReach = 400, stringReach = 170, sparkReach = 130
+CONST lightSize = 32, lightLevels = 64 'one picture for each distance from the lamp to the surface
+CONST frontGap = .2 'fronts are lit as if the lamp was this far from them, as a fraction of its reach
+CONST FACINGY = 1, FACINGX = 2, FACINGZ = 3 'for lightFace3D
+CONST STRINGFLAME = -1 'as the parent of a particle: burns at the end of the string, not in the trail
+DIM SHARED lamp(1 TO 30) AS lampType, totalLamps AS LONG
+DIM SHARED lightTexture AS LONG, flatLight(0 TO 1) AS LONG
+
 '2D view
 CONST zoom2D = .62
 CONST viewSteps = 50 'how long the camera takes between the 2D and 3D views
@@ -248,6 +266,7 @@ ball.radius = 14
 
 makeSprites
 makeBlockTextures
+makeLights
 _DISPLAYORDER _HARDWARE , _SOFTWARE
 
 loadProgress
@@ -292,8 +311,8 @@ DO
         doCamera
 
         IF NOT willRespawn THEN emitFire
-        IF state = STRETCHING THEN thisParticle = addParticle(stretchingString.x, stretchingString.y, FIRE, 0)
-        IF state = SWINGING OR state = IDLE THEN thisParticle = addParticle(ball.origin.x, ball.origin.y, FIRE, 0)
+        IF state = STRETCHING THEN thisParticle = addParticle(stretchingString.x, stretchingString.y, FIRE, STRINGFLAME)
+        IF state = SWINGING OR state = IDLE THEN thisParticle = addParticle(ball.origin.x, ball.origin.y, FIRE, STRINGFLAME)
 
         doParticles
     NEXT
@@ -837,6 +856,8 @@ SUB drawBlocks
         IF lastZone > 0 AND zone <> lastZone THEN LINE (x1 - 3, y1)-(x1 + 3, y2), _RGB32(255, 255, 255), BF
         lastZone = zone
     NEXT
+
+    light2D
 
     FOR i = 1 TO totalRings
         IF ABS(ring(i).x - ball.x) < 1500 THEN drawRing2D i
@@ -1491,6 +1512,7 @@ SUB drawScene
         IF viewBlend < 0 THEN viewBlend = 0
     END IF
 
+    findLights
     IF viewBlend = 0 THEN
         drawFlat
     ELSE
@@ -1529,6 +1551,255 @@ $ELSE
     _PUTIMAGE (0, 0), flatLayer, gameScreen
     _BLEND gameScreen
 $END IF
+END SUB
+
+'Light of the fire on the blocks ---------------------------------------------------------------------
+
+SUB addLamp (x AS SINGLE, y AS SINGLE, z AS SINGLE, reach AS SINGLE, kind AS LONG)
+    IF totalLamps = UBOUND(lamp) OR reach < 10 THEN EXIT SUB
+    totalLamps = totalLamps + 1
+    lamp(totalLamps).x = x
+    lamp(totalLamps).y = y
+    lamp(totalLamps).z = z
+    lamp(totalLamps).reach = reach
+    lamp(totalLamps).kind = kind
+END SUB
+
+SUB findLights
+    'There are hundreds of flames, too many to have a lamp each. The ones of the trail are grouped by age,
+    'each group with a lamp in the middle of it; the ones at the end of the string are another group.
+    DIM i AS LONG, n AS LONG, g AS LONG, c AS LONG, sparks AS LONG, f AS SINGLE, y AS SINGLE
+    DIM sumX(0 TO trailLamps) AS SINGLE, sumY(0 TO trailLamps) AS SINGLE, amount(0 TO trailLamps) AS LONG
+
+    totalLamps = 0
+    IF NOT willRespawn AND NOT hideBall THEN
+        'fire is never still
+        f = 1 + .03 * SIN(ringClock * .7) + .02 * SIN(ringClock * 1.9)
+        addLamp ball.x, ball.y, 0, (ballReach + combo * 25) * f, BALLLIGHT
+    END IF
+
+    FOR g = 0 TO trailLamps
+        sumX(g) = 0: sumY(g) = 0: amount(g) = 0
+    NEXT
+    FOR n = totalLive TO 1 STEP -1 'newest first
+        i = liveParticle(n)
+        IF particle(i).kind = FIRE THEN
+            g = INT(flameStep(i) * trailLamps / flameSteps)
+            IF particle(i).parent = STRINGFLAME THEN g = trailLamps
+            'relative to the ball, to keep the sums small and precise
+            sumX(g) = sumX(g) + particle(i).pos.x - ball.x
+            sumY(g) = sumY(g) + particle(i).pos.y - ball.y
+            amount(g) = amount(g) + 1
+        ELSEIF particle(i).kind = SPARK AND sparks < maxSparkLamps THEN
+            c = columnAt(particle(i).pos.x)
+            'the ones inside a block can't be seen
+            IF (particle(i).pos.y > ceilY(c) AND particle(i).pos.y < floorY(c)) OR particle(i).pos.z > pillarFront THEN
+                sparks = sparks + 1
+                f = 1 - particle(i).generation / (particle(i).maxGeneration + 1) * .5
+                SELECT CASE sparkSprite(i)
+                    CASE WARMSPARK: f = f * .85
+                    CASE COLDSPARK: f = f * .6
+                END SELECT
+                addLamp particle(i).pos.x, particle(i).pos.y, particle(i).pos.z, sparkReach * f, FIRELIGHT
+            END IF
+        END IF
+    NEXT
+
+    FOR g = 0 TO trailLamps
+        IF amount(g) > 0 THEN
+            IF g < trailLamps THEN
+                'the older, the weaker; a group with few flames left fades out
+                f = amount(g) / 40
+                IF f > 1 THEN f = 1
+                addLamp ball.x + sumX(g) / amount(g), ball.y + sumY(g) / amount(g), 0, trailReach * (1 - g * .13) * SQR(f), FIRELIGHT
+            ELSE
+                f = amount(g) / 8
+                IF f > 1 THEN f = 1
+                'hot air rises into the ceiling, but the light has to stay below it
+                y = ball.y + sumY(g) / amount(g)
+                c = columnAt(ball.x + sumX(g) / amount(g))
+                IF y < ceilY(c) + 12 THEN y = ceilY(c) + 12
+                addLamp ball.x + sumX(g) / amount(g), y, 0, stringReach * SQR(f), FIRELIGHT
+            END IF
+        END IF
+    NEXT
+END SUB
+
+FUNCTION lightAt~& (kind AS LONG, h AS SINGLE, r AS SINGLE)
+    'The light that a surface gets at a distance h from the lamp, r away from the closest point to it.
+    'Both are fractions of the reach of the lamp.
+    DIM d AS SINGLE, f AS SINGLE
+    d = SQR(h * h + r * r)
+    IF d < 1 THEN f = (.35 + .65 * h / d) / (1 + (d / .36) ^ 2) * (1 - d * d) ^ 1.5
+    IF kind = BALLLIGHT THEN
+        lightAt~& = _RGBA32(255, 184, 92, f * 190)
+    ELSE
+        lightAt~& = _RGBA32(255, 128, 44, f * 120)
+    END IF
+END FUNCTION
+
+SUB makeLights
+    'For 3D, a grid with 16 pictures per row: first all the distances for the ball, then for the fire.
+    'For 2D, where only fronts are seen, one big picture of each.
+    DIM t AS LONG, prevDest AS LONG, kind AS LONG, n AS LONG, x AS LONG, y AS LONG, left AS LONG, top AS LONG
+    DIM h AS SINGLE, half AS SINGLE
+    prevDest = _DEST
+    half = lightSize / 2
+    t = _NEWIMAGE(lightSize * 16, lightSize * lightLevels / 8, 32)
+    _DEST t
+    _DONTBLEND
+    FOR kind = 0 TO 1
+        FOR n = 0 TO lightLevels - 1
+            left = (n MOD 16) * lightSize
+            top = (kind * lightLevels / 16 + INT(n / 16)) * lightSize
+            h = (n + .5) / lightLevels
+            FOR y = 0 TO lightSize - 1
+                FOR x = 0 TO lightSize - 1
+                    PSET (left + x, top + y), lightAt(kind, h, dist(x + .5, y + .5, half, half) / (half - 1))
+                NEXT
+            NEXT
+        NEXT
+    NEXT
+    'QBJS keeps the dots of PSET to itself until something else is drawn, and _COPYIMAGE would miss them
+    LINE (0, 0)-(0, 0), _RGBA32(0, 0, 0, 0)
+    lightTexture = _COPYIMAGE(t, 33)
+    _DEST prevDest
+    _FREEIMAGE t
+
+    FOR kind = 0 TO 1
+        flatLight(kind) = _NEWIMAGE(256, 256, 32)
+        _DEST flatLight(kind)
+        _DONTBLEND
+        FOR y = 0 TO 255
+            FOR x = 0 TO 255
+                PSET (x, y), lightAt(kind, frontGap, dist(x + .5, y + .5, 128, 128) / 128)
+            NEXT
+        NEXT
+        _BLEND 'so that it blends when it is put on the screen
+        _DEST prevDest
+    NEXT
+END SUB
+
+SUB light2D
+    DIM l AS LONG, c AS LONG, column AS LONG, x1 AS LONG, x2 AS LONG
+    FOR l = 1 TO totalLamps
+        FOR c = INT((lamp(l).x - lamp(l).reach) / blockSize) + 1 TO INT((lamp(l).x + lamp(l).reach) / blockSize) + 1
+            column = c
+            IF column < 1 THEN column = 1
+            IF column > totalColumns THEN column = totalColumns
+            x1 = sx((c - 1) * blockSize): x2 = sx(c * blockSize) - 1
+            lightFace2D l, x1, 0, x2, sy(ceilY(column))
+            lightFace2D l, x1, sy(floorY(column)), x2, gameHeight - 1
+        NEXT
+    NEXT
+END SUB
+
+SUB lightFace2D (l AS LONG, left AS LONG, top AS LONG, right AS LONG, bottom AS LONG)
+    'Puts on this part of the screen the part of the light that falls there
+    DIM x1 AS LONG, y1 AS LONG, x2 AS LONG, y2 AS LONG, x0 AS LONG, y0 AS LONG, r AS LONG, f AS SINGLE
+    r = lamp(l).reach * zoom2D
+    x0 = sx(lamp(l).x) - r
+    y0 = sy(lamp(l).y) - r
+    x1 = left: y1 = top: x2 = right: y2 = bottom
+    IF x1 < x0 THEN x1 = x0
+    IF y1 < y0 THEN y1 = y0
+    IF x2 > x0 + r * 2 THEN x2 = x0 + r * 2
+    IF y2 > y0 + r * 2 THEN y2 = y0 + r * 2
+    IF x1 < 0 THEN x1 = 0
+    IF x2 > gameWidth - 1 THEN x2 = gameWidth - 1
+    IF x1 >= x2 OR y1 >= y2 THEN EXIT SUB
+    f = 255 / (r * 2)
+    _PUTIMAGE (x1, y1)-(x2, y2), flatLight(lamp(l).kind), _DEST, ((x1 - x0) * f, (y1 - y0) * f)-((x2 - x0) * f, (y2 - y0) * f)
+END SUB
+
+SUB light3D
+    'Same faces as in column3D
+    DIM l AS LONG, c AS LONG, column AS LONG, beside AS LONG, x1 AS SINGLE, x2 AS SINGLE, side AS SINGLE
+    DIM top AS SINGLE, bottom AS SINGLE, faced AS _BYTE
+    FOR l = 1 TO totalLamps
+        FOR c = INT((lamp(l).x - lamp(l).reach) / blockSize) + 1 TO INT((lamp(l).x + lamp(l).reach) / blockSize) + 1
+            column = c
+            IF column < 1 THEN column = 1
+            IF column > totalColumns THEN column = totalColumns
+            x1 = (c - 1) * blockSize
+            x2 = x1 + blockSize
+            top = ceilY(column)
+            bottom = floorY(column)
+
+            lightFace3D l, FACINGZ, pillarFront, x1, x2, top - 1500, top
+            lightFace3D l, FACINGZ, pillarFront, x1, x2, bottom, bottom + 1500
+            IF lamp(l).y >= top THEN lightFace3D l, FACINGY, top, x1, x2, pillarBack, pillarFront
+            IF lamp(l).y <= bottom THEN
+                lightFace3D l, FACINGY, bottom, x1, x2, pillarBack, pillarFront
+                lightFace3D l, FACINGY, bottom + 40, x1, x2, distantBack, pillarBack
+            END IF
+
+            'the side that can be seen, if the lamp is on that side too, and only what sticks out of the next column
+            IF x1 > cam3D.x THEN
+                side = x1: beside = column - 1: faced = lamp(l).x < x1
+            ELSE
+                side = x2: beside = column + 1: faced = lamp(l).x > x2
+            END IF
+            IF faced AND beside >= 1 AND beside <= totalColumns THEN
+                lightFace3D l, FACINGX, side, pillarBack, pillarFront, ceilY(beside), top
+                lightFace3D l, FACINGX, side, pillarBack, pillarFront, bottom, floorY(beside)
+            END IF
+        NEXT
+    NEXT
+END SUB
+
+SUB lightFace3D (l AS LONG, facing AS LONG, at AS SINGLE, a1 AS SINGLE, a2 AS SINGLE, b1 AS SINGLE, b2 AS SINGLE)
+    'Lights a rectangle that faces one of the axes, where the value of that axis is "at".
+    'a and b are the other two axes: x and z when facing y, z and y when facing x, x and y when facing z.
+    DIM h AS SINGLE, r AS SINGLE, a0 AS SINGLE, b0 AS SINGLE, n AS LONG, u AS SINGLE, v AS SINGLE, half AS SINGLE
+    DIM left AS SINGLE, right AS SINGLE, near AS SINGLE, far AS SINGLE
+    DIM u1 AS SINGLE, v1 AS SINGLE, u2 AS SINGLE, v2 AS SINGLE
+    DIM ax AS SINGLE, ay AS SINGLE, az AS SINGLE, bx AS SINGLE, by AS SINGLE, bz AS SINGLE
+    DIM cx AS SINGLE, cy AS SINGLE, cz AS SINGLE, dx AS SINGLE, dy AS SINGLE, dz AS SINGLE
+
+    r = lamp(l).reach
+    SELECT CASE facing
+        CASE FACINGY: h = ABS(at - lamp(l).y) / r: a0 = lamp(l).x: b0 = lamp(l).z
+        CASE FACINGX: h = ABS(at - lamp(l).x) / r: a0 = lamp(l).z: b0 = lamp(l).y
+        CASE FACINGZ: h = frontGap: a0 = lamp(l).x: b0 = lamp(l).y
+    END SELECT
+    IF h >= 1 THEN EXIT SUB
+
+    'only the part within reach
+    left = a1: right = a2: near = b1: far = b2
+    IF left < a0 - r THEN left = a0 - r
+    IF right > a0 + r THEN right = a0 + r
+    IF near < b0 - r THEN near = b0 - r
+    IF far > b0 + r THEN far = b0 + r
+    IF left >= right OR near >= far THEN EXIT SUB
+
+    lightPoint facing, at, left, near: ax = eye.x: ay = eye.y: az = eye.z
+    lightPoint facing, at, right, near: bx = eye.x: by = eye.y: bz = eye.z
+    lightPoint facing, at, right, far: cx = eye.x: cy = eye.y: cz = eye.z
+    lightPoint facing, at, left, far: dx = eye.x: dy = eye.y: dz = eye.z
+    IF az > -5 OR bz > -5 OR cz > -5 OR dz > -5 THEN EXIT SUB
+
+    n = INT(h * lightLevels)
+    half = lightSize / 2
+    u = (n MOD 16) * lightSize + half
+    v = (lamp(l).kind * lightLevels / 16 + INT(n / 16)) * lightSize + half
+    u1 = u + (left - a0) / r * (half - 1): u2 = u + (right - a0) / r * (half - 1)
+    v1 = v + (near - b0) / r * (half - 1): v2 = v + (far - b0) / r * (half - 1)
+    tri3D u1, v1, u2, v1, u2, v2, lightTexture, ax, ay, az, bx, by, bz, cx, cy, cz
+    tri3D u1, v1, u2, v2, u1, v2, lightTexture, ax, ay, az, cx, cy, cz, dx, dy, dz
+END SUB
+
+SUB lightPoint (facing AS LONG, at AS SINGLE, a AS SINGLE, b AS SINGLE)
+    'Everything is brought a bit closer to the camera. It looks the same, but the light ends up
+    'in front of the block it falls on, instead of fighting with it for the same place.
+    SELECT CASE facing
+        CASE FACINGY: toView a, at, b
+        CASE FACINGX: toView at, b, a
+        CASE FACINGZ: toView a, b, at
+    END SELECT
+    eye.x = eye.x * .997
+    eye.y = eye.y * .997
+    eye.z = eye.z * .997
 END SUB
 
 '3D view ---------------------------------------------------------------------------------------------
@@ -1817,6 +2088,8 @@ SUB draw3D
 
     'glowing things are hidden by blocks but not by each other
     depth3D DEPTHLOCK
+
+    light3D
 
     FOR c = first - 10 TO first + 46
         IF c > 1 AND c <= totalColumns THEN
