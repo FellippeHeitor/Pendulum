@@ -15,6 +15,13 @@
 '    Falling particles: https://freesound.org/s/408343/
 '
 OPTION _EXPLICIT
+
+$IF MACOSX THEN
+    $EXEICON:'./assets/icons/swing.icns'
+$ELSE
+    $EXEICON:'./assets/icons/swing.ico'
+$END IF
+
 CONST TRUE = -1, FALSE = 0 'uppercase because QBJS can't redefine JavaScript's own true and false
 
 TYPE newVector
@@ -121,6 +128,14 @@ respawnDelay = .9
 gameScreen = _NEWIMAGE(gameWidth, gameHeight, 32)
 SCREEN gameScreen
 _TITLE "Pendulum"
+$IF LINUX THEN
+    'executables have no icon of their own in Linux, so the window gets it from the file
+    DIM icon AS LONG
+    icon = _LOADIMAGE("assets/icons/swing.ico", 32)
+    IF icon < -1 THEN _ICON icon: _FREEIMAGE icon
+$ELSEIF WINDOWS OR MACOSX THEN
+    _ICON 'the one embedded by $EXEICON
+$END IF
 _PRINTMODE _KEEPBACKGROUND
 view3D = true
 viewBlend = 1
